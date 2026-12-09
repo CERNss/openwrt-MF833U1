@@ -6,6 +6,7 @@ Works on OpenWrt (NanoPi R2S, etc.), macOS, and Linux.
 """
 import argparse
 import base64
+import codecs
 import datetime
 import hashlib
 import hmac
@@ -19,6 +20,17 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+# OpenWrt python3-light splits out python3-codecs (encodings.idna).
+# Register an ASCII fallback for 'idna' so urllib/http.client works out of the box.
+try:
+    codecs.lookup("idna")
+except LookupError:
+    def _ascii_idna_fallback(name):
+        if name.lower().replace("-", "_") == "idna":
+            return codecs.lookup("ascii")
+        return None
+    codecs.register(_ascii_idna_fallback)
 
 try:
     import ssl  # noqa: F401
