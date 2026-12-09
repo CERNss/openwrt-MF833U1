@@ -1,0 +1,37 @@
+{
+	"admin/services/mf833u1-sms": {
+		"title": "MF833U1 4G 短信转发",
+		"order": 60,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [ "luci-app-mf833u1-sms" ],
+			"uci": { "mf833u1-sms": true }
+		}
+	},
+	"admin/services/mf833u1-sms/overview": {
+		"title": "状态概览",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "mf833u1-sms/overview"
+		}
+	},
+	"admin/services/mf833u1-sms/settings": {
+		"title": "转发设置",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "mf833u1-sms/settings"
+		}
+	},
+	"admin/services/mf833u1-sms/sms": {
+		"title": "短信收发",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "mf833u1-sms/sms"
+		}
+	}
+}

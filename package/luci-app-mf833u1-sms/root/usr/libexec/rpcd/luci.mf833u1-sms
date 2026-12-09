@@ -1,0 +1,397 @@
+#!/usr/bin/python3
+"""
+OpenWrt rpcd backend for luci-app-mf833u1-sms (ubus object: luci.mf833u1-sms).
+Reuses /usr/libexec/mf833u1-sms/mf833u1_ctl.py directly with zero shell injection risk.
+"""
+import datetime
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+LIB_DIR = os.environ.get("MF833U1_LIB_DIR", "/usr/libexec/mf833u1-sms")
+CONF_PATH = os.environ.get("MF833U1_CONF", "/etc/config/mf833u1-sms")
+PID_FILE = "/var/run/mf833u1-sms.pid"
+
+if LIB_DIR not in sys.path:
+    sys.path.insert(0, LIB_DIR)
+
+try:
+    import mf833u1_ctl as ctl
+except Exception as import_err:
+    ctl = None
+    _IMPORT_ERR = str(import_err)
+else:
+    _IMPORT_ERR = ""
+
+
+METHODS = {
+    "status": {},
+    "sms_list": {"store": "str", "inbox_only": True, "limit": 30},
+    "sms_send": {"number": "str", "text": "str"},
+    "sms_delete": {"id": "str"},
+    "test_push": {"target": "str"},
+    "poll_now": {},
+    "service_action": {"action": "str"},
+    "set_net_mode": {"mode": "str"},
+    "get_logs": {"lines": 80},
+}
+
+
+def _load_ctx():
+    uci_cfg = ctl.parse_uci_file(CONF_PATH) if os.path.exists(CONF_PATH) else {"global": {}, "targets": []}
+    g = uci_cfg.get("global", {})
+    host = (g.get("host") or "192.168.0.1").strip()
+    try:
+        timeout = max(2, min(10, int(g.get("timeout") or 6)))
+    except Exception:
+        timeout = 6
+    client = ctl.MF833U1Client(host=host, timeout=timeout)
+    return uci_cfg, g, host, client
+
+
+def _get_service_pid():
+    if os.path.exists(PID_FILE):
+        try:
+            pid = int(open(PID_FILE, "r", encoding="utf-8").read().strip())
+            cmdline_path = f"/proc/{pid}/cmdline"
+            if os.path.exists(cmdline_path):
+                cmd = open(cmdline_path, "rb").read().decode("utf-8", errors="replace")
+                if "mf833u1_ctl.py" in cmd:
+                    return pid
+        except Exception:
+            pass
+
+    # Fallback: check procd via ubus
+    try:
+        proc = subprocess.run(
+            ["ubus", "call", "service", "list", '{"name":"mf833u1-sms"}'],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            data = json.loads(proc.stdout)
+            insts = data.get("mf833u1-sms", {}).get("instances", {})
+            for inst in insts.values():
+                if inst.get("running") and inst.get("pid"):
+                    return int(inst["pid"])
+    except Exception:
+        pass
+    return 0
+
+
+def _detect_usb_net():
+    info = {
+        "device": "",
+        "operstate": "",
+        "wwan_iface": "wwan4g",
+        "wwan_device": "",
+        "wwan_mode": "unconfigured",
+    }
+    sys_net = "/sys/class/net"
+    if os.path.isdir(sys_net):
+        for name in sorted(os.listdir(sys_net)):
+            dev_dir = os.path.join(sys_net, name, "device")
+            if not os.path.isdir(dev_dir):
+                continue
+            for rel in ("..", "../.."):
+                vid_path = os.path.join(dev_dir, rel, "idVendor")
+                if os.path.isfile(vid_path):
+                    try:
+                        vid = open(vid_path, "r", encoding="utf-8").read().strip().lower()
+                        if vid == "19d2":
+                            info["device"] = name
+                            op_path = os.path.join(sys_net, name, "operstate")
+                            if os.path.isfile(op_path):
+                                info["operstate"] = open(op_path, "r", encoding="utf-8").read().strip()
+                            break
+                    except Exception:
+                        pass
+            if info["device"]:
+                break
+
+    try:
+        def uci_get(key):
+            p = subprocess.run(["uci", "-q", "get", key], capture_output=True, text=True, timeout=2)
+            return p.stdout.strip() if p.returncode == 0 else ""
+
+        proto = uci_get("network.wwan4g.proto")
+        if proto:
+            info["wwan_device"] = uci_get("network.wwan4g.device") or uci_get("network.wwan4g.ifname")
+            defroute = uci_get("network.wwan4g.defaultroute")
+            info["wwan_mode"] = "sms-only" if defroute == "0" else "wan"
+    except Exception:
+        pass
+
+    return info
+
+
+def handle_status(_params):
+    uci_cfg, g, host, client = _load_ctx()
+    pid = _get_service_pid()
+    enabled_targets = [
+        {
+            "name": t.get("name") or t.get("type") or "",
+            "type": t.get("type") or "generic",
+        }
+        for t in uci_cfg.get("targets", [])
+        if ctl.str_to_bool(t.get("enabled"), default=False)
+    ]
+
+    state_file = g.get("state_file") or "/etc/mf833u1-sms/seen.json"
+    seen_count = 0
+    try:
+        if os.path.exists(state_file):
+            seen = ctl.SeenStore(state_file)
+            seen_count = len(seen.entries)
+    except Exception:
+        seen_count = 0
+
+    result = {
+        "ok": True,
+        "host": host,
+        "device_name": g.get("device_name") or "MF833U1",
+        "modem_online": False,
+        "modem_error": "",
+        "modem": {},
+        "service": {
+            "enabled": ctl.str_to_bool(g.get("enabled"), default=False),
+            "running": pid > 0,
+            "pid": pid,
+            "interval": int(g.get("interval") or 10),
+            "auto_delete": ctl.str_to_bool(g.get("auto_delete"), default=False),
+            "enabled_targets": enabled_targets,
+            "seen_count": seen_count,
+            "state_file": state_file,
+        },
+        "usb_net": _detect_usb_net(),
+    }
+
+    try:
+        modem = client.status()
+        # Query /api/ttl if modd exists and doesn't already expose ttl details
+        if "modd" in modem and isinstance(modem["modd"], dict):
+            if not any("ttl" in k.lower() for k in modem["modd"].keys()):
+                ttl_info = client.modd_ttl()
+                if ttl_info is not None:
+                    modem["modd_ttl"] = ttl_info
+        else:
+            ttl_info = client.modd_ttl()
+            if ttl_info is not None:
+                modem["modd_ttl"] = ttl_info
+        result["modem"] = modem
+        result["modem_online"] = True
+    except Exception as e:
+        result["modem_error"] = str(e)
+
+    return result
+
+
+def handle_sms_list(params):
+    _uci_cfg, g, _host, client = _load_ctx()
+    store = params.get("store") or "all"
+    if store not in ("all", "nv", "sim"):
+        store = "all"
+    inbox_only = ctl.str_to_bool(params.get("inbox_only"), default=False)
+    try:
+        limit = max(1, min(100, int(params.get("limit") or 50)))
+    except Exception:
+        limit = 50
+
+    msgs = client.list_sms(store=store, limit=limit, inbox_only=inbox_only)
+    state_file = g.get("state_file") or "/etc/mf833u1-sms/seen.json"
+    seen = ctl.SeenStore(state_file) if os.path.exists(state_file) else None
+
+    for m in msgs:
+        m["extracted_code"] = ctl.extract_verification_code(m.get("content", ""))
+        m["forwarded_targets"] = sorted(seen.delivered_targets(m["uid"])) if seen else []
+
+    return {"ok": True, "count": len(msgs), "messages": msgs}
+
+
+def handle_sms_send(params):
+    number = str(params.get("number") or "").strip()
+    text = str(params.get("text") or "").strip()
+    if not number:
+        return {"ok": False, "error": "收件人号码不能为空"}
+    if not text:
+        return {"ok": False, "error": "短信内容不能为空"}
+
+    _uci_cfg, _g, _host, client = _load_ctx()
+    resp = client.send_sms(number, text)
+    ok = str(resp.get("result", "")).lower() in ("success", "0", "ok", "true") or "error" not in str(resp).lower()
+    return {"ok": ok, "result": resp}
+
+
+def handle_sms_delete(params):
+    msg_id = str(params.get("id") or "").strip()
+    if not msg_id:
+        return {"ok": False, "error": "缺少短信 ID"}
+    _uci_cfg, _g, _host, client = _load_ctx()
+    resp = client.delete_sms(msg_id)
+    ok = str(resp.get("result", "")).lower() in ("success", "0", "ok", "true") or "error" not in str(resp).lower()
+    return {"ok": ok, "result": resp}
+
+
+def handle_test_push(params):
+    uci_cfg, g, _host, _client = _load_ctx()
+    target_filter = str(params.get("target") or "").strip()
+    all_targets = uci_cfg.get("targets", [])
+
+    if target_filter:
+        targets = [t for t in all_targets if (t.get("name") or t.get("type")) == target_filter]
+        if not targets:
+            return {"ok": False, "error": f"未找到名为 '{target_filter}' 的推送通道（请先保存并应用配置）", "results": []}
+    else:
+        targets = [t for t in all_targets if ctl.str_to_bool(t.get("enabled"), default=False)]
+        if not targets:
+            return {"ok": False, "error": "没有已启用的推送通道（请先启用至少一个通道并点击“保存并应用”）", "results": []}
+
+    device_name = g.get("device_name") or "MF833U1"
+    include_meta = ctl.str_to_bool(g.get("include_meta"), default=True)
+    extract_code = ctl.str_to_bool(g.get("extract_code"), default=True)
+
+    sample = {
+        "uid": f"test:{int(time.time())}",
+        "store": "nv",
+        "id": "0",
+        "number": "10086",
+        "date": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "tag": "1",
+        "content": "【MF833U1 LuCI 测试】您的短信转发通道测试成功，测试验证码 833100（来自 NanoPi R2S）。",
+    }
+
+    results = []
+    all_ok = True
+    for t in targets:
+        tname = t.get("name") or t.get("type") or "unknown"
+        ttype = t.get("type") or "generic"
+        try:
+            ctl.push_target(
+                t,
+                sample,
+                device_name=device_name,
+                include_meta=include_meta,
+                do_extract_code=extract_code,
+                dry_run=False,
+            )
+            results.append({"name": tname, "type": ttype, "ok": True, "error": ""})
+        except Exception as e:
+            all_ok = False
+            results.append({"name": tname, "type": ttype, "ok": False, "error": str(e)})
+
+    return {"ok": all_ok, "tested": len(results), "results": results}
+
+
+def handle_poll_now(_params):
+    pid = _get_service_pid()
+    if pid <= 0:
+        return {"ok": False, "error": "mf833u1-sms 守护进程当前未运行"}
+    try:
+        os.kill(pid, signal.SIGUSR1)
+        return {"ok": True, "pid": pid, "message": f"已向进程 {pid} 发送立即轮询信号 (SIGUSR1)"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def handle_service_action(params):
+    action = str(params.get("action") or "").strip()
+    if action not in ("start", "stop", "restart"):
+        return {"ok": False, "error": f"不支持的服务操作: {action}"}
+    proc = subprocess.run(
+        ["/etc/init.d/mf833u1-sms", action],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    return {
+        "ok": proc.returncode == 0,
+        "action": action,
+        "stdout": proc.stdout.strip(),
+        "stderr": proc.stderr.strip(),
+    }
+
+
+def handle_set_net_mode(params):
+    mode = str(params.get("mode") or "").strip()
+    if mode not in ("auto", "lte", "3g"):
+        return {"ok": False, "error": f"不支持的网络模式: {mode}"}
+    _uci_cfg, _g, _host, client = _load_ctx()
+    resp = client.set_net_mode(mode)
+    return {"ok": True, "mode": mode, "result": resp}
+
+
+def handle_get_logs(params):
+    try:
+        lines = max(10, min(200, int(params.get("lines") or 80)))
+    except Exception:
+        lines = 80
+    try:
+        proc = subprocess.run(
+            ["logread", "-e", "mf833u1-sms"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        all_lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+        return {"ok": True, "logs": "\n".join(all_lines[-lines:])}
+    except Exception as e:
+        return {"ok": False, "logs": "", "error": str(e)}
+
+
+HANDLERS = {
+    "status": handle_status,
+    "sms_list": handle_sms_list,
+    "sms_send": handle_sms_send,
+    "sms_delete": handle_sms_delete,
+    "test_push": handle_test_push,
+    "poll_now": handle_poll_now,
+    "service_action": handle_service_action,
+    "set_net_mode": handle_set_net_mode,
+    "get_logs": handle_get_logs,
+}
+
+
+def main():
+    if len(sys.argv) < 2:
+        print(json.dumps({"error": "missing command"}))
+        sys.exit(1)
+
+    cmd = sys.argv[1]
+    if cmd == "list":
+        print(json.dumps(METHODS))
+        return
+
+    if cmd == "call":
+        method = sys.argv[2] if len(sys.argv) >= 3 else ""
+        if ctl is None:
+            print(json.dumps({"ok": False, "error": f"无法加载 mf833u1_ctl.py: {_IMPORT_ERR}"}, ensure_ascii=False))
+            return
+        handler = HANDLERS.get(method)
+        if not handler:
+            print(json.dumps({"ok": False, "error": f"Unknown method: {method}"}))
+            return
+        raw_in = sys.stdin.read().strip()
+        try:
+            params = json.loads(raw_in) if raw_in else {}
+            if not isinstance(params, dict):
+                params = {}
+        except Exception:
+            params = {}
+        try:
+            res = handler(params)
+            if not isinstance(res, dict):
+                res = {"ok": True, "data": res}
+            print(json.dumps(res, ensure_ascii=False))
+        except Exception as e:
+            print(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
+        return
+
+    print(json.dumps({"ok": False, "error": f"Unknown rpcd command: {cmd}"}))
+
+
+if __name__ == "__main__":
+    main()

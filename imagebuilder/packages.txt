@@ -1,0 +1,26 @@
+# Default packages pre-integrated into the NanoPi R2S (rockchip/armv8) custom image
+# Lines starting with '#' and blank lines are ignored by build-r2s-image.sh.
+
+# 1. USB CDC-ECM driver for ZTE MF833U1 (19d2:0536, CD-ROM already disabled in modem)
+kmod-usb-net
+kmod-usb-net-cdc-ether
+kmod-usb2
+kmod-usb3
+usbutils
+
+# 2. Minimal Python 3 + TLS/CA + curl for mf833u1-sms
+python3-light
+python3-urllib
+python3-openssl
+ca-bundle
+curl
+
+# 3. LuCI Web UI (Chinese) + HTTPS
+luci
+luci-ssl
+luci-i18n-base-zh-cn
+luci-i18n-firewall-zh-cn
+
+# 4. Local custom packages built from this repository
+mf833u1-sms
+luci-app-mf833u1-sms

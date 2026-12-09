@@ -1,0 +1,72 @@
+#!/bin/sh
+# Auto-bind ZTE MF833U1 (19d2) USB CDC-ECM network interface to UCI 'wwan4g'
+# Mode is controlled by /etc/mf833u1-sms/wwan-mode:
+#   wan       -> DHCP 4G WAN (metric=20, backup/primary WAN; TTL=64 is enforced inside MF833U1)
+#   sms-only  -> DHCP management link only (defaultroute=0, peerdns=0; never hijacks internet)
+#   manual    -> Disabled (user manages network.wwan4g manually)
+
+[ "$ACTION" = "add" ] || [ "$ACTION" = "move" ] || exit 0
+[ -n "$INTERFACE" ] || exit 0
+
+MODE_FILE="/etc/mf833u1-sms/wwan-mode"
+MODE="wan"
+[ -f "$MODE_FILE" ] && MODE="$(tr -d ' \r\n' < "$MODE_FILE")"
+[ "$MODE" = "manual" ] && exit 0
+
+SYS_DEV="/sys/class/net/$INTERFACE/device"
+[ -d "$SYS_DEV" ] || exit 0
+
+VENDOR=""
+for p in "$SYS_DEV/.." "$SYS_DEV/../.."; do
+	if [ -f "$p/idVendor" ]; then
+		VENDOR="$(cat "$p/idVendor" 2>/dev/null)"
+		break
+	fi
+done
+[ "$VENDOR" = "19d2" ] || exit 0
+
+IFACE_NAME="wwan4g"
+CUR_PROTO="$(uci -q get "network.$IFACE_NAME.proto" || true)"
+CUR_DEV="$(uci -q get "network.$IFACE_NAME.device" || true)"
+
+# Skip redundant reconfigure if already bound to this interface
+if [ "$CUR_PROTO" = "dhcp" ] && [ "$CUR_DEV" = "$INTERFACE" ]; then
+	exit 0
+fi
+
+logger -t mf833u1-sms "Auto-configuring $IFACE_NAME on ZTE interface $INTERFACE (mode=$MODE)"
+
+uci -q delete "network.$IFACE_NAME" || true
+uci set "network.$IFACE_NAME=interface"
+uci set "network.$IFACE_NAME.proto=dhcp"
+uci set "network.$IFACE_NAME.device=$INTERFACE"
+
+if [ "$MODE" = "sms-only" ]; then
+	uci set "network.$IFACE_NAME.defaultroute=0"
+	uci set "network.$IFACE_NAME.peerdns=0"
+else
+	uci set "network.$IFACE_NAME.defaultroute=1"
+	uci set "network.$IFACE_NAME.metric=20"
+fi
+uci commit network
+
+# Ensure wwan4g is attached to firewall 'wan' zone
+i=0
+while uci -q get "firewall.@zone[$i]" >/dev/null 2>&1; do
+	zname="$(uci -q get "firewall.@zone[$i].name" || true)"
+	if [ "$zname" = "wan" ]; then
+		cur_nets="$(uci -q get "firewall.@zone[$i].network" || true)"
+		case " $cur_nets " in
+			*" $IFACE_NAME "*) ;;
+			*)
+				uci add_list "firewall.@zone[$i].network=$IFACE_NAME"
+				uci commit firewall
+				/etc/init.d/firewall reload 2>/dev/null || true
+				;;
+		esac
+		break
+	fi
+	i=$((i + 1))
+done
+
+/etc/init.d/network reload 2>/dev/null || true

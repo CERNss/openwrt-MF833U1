@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/python3 -u /usr/libexec/mf833u1-sms/mf833u1_ctl.py --uci /etc/config/mf833u1-sms "$@"

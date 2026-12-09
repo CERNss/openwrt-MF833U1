@@ -1,0 +1,11 @@
+#!/bin/sh
+
+uci -q batch <<-EOF >/dev/null
+	delete ucitrack.@mf833u1-sms[-1]
+	add ucitrack mf833u1-sms
+	set ucitrack.@mf833u1-sms[-1].init=mf833u1-sms
+	commit ucitrack
+EOF
+
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/ 2>/dev/null || true
+exit 0

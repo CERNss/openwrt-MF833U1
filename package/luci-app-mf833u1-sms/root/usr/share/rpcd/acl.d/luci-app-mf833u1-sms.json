@@ -1,0 +1,32 @@
+{
+	"luci-app-mf833u1-sms": {
+		"description": "Grant access to ZTE MF833U1 4G modem status, SMS and forwarder settings",
+		"read": {
+			"ubus": {
+				"luci.mf833u1-sms": [
+					"status",
+					"sms_list",
+					"get_logs"
+				]
+			},
+			"uci": [
+				"mf833u1-sms"
+			]
+		},
+		"write": {
+			"ubus": {
+				"luci.mf833u1-sms": [
+					"sms_send",
+					"sms_delete",
+					"test_push",
+					"poll_now",
+					"service_action",
+					"set_net_mode"
+				]
+			},
+			"uci": [
+				"mf833u1-sms"
+			]
+		}
+	}
+}

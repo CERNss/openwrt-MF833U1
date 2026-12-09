@@ -1,0 +1,33 @@
+# macOS / Editor
+.DS_Store
+.AppleDouble
+.LSOverride
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# Local runtime state / temp files
+mf833u1_sms_seen.json
+*.tmp.*
+
+# OpenWrt ImageBuilder working directories & large firmware artifacts
+imagebuilder/work/
+imagebuilder/out/
+imagebuilder/cache/
+*.img
+*.img.gz
+*.tar.zst
+*.tar.xz
+*.manifest
+sha256sums
+
+# Keep prebuilt tiny .ipk artifacts in dist/ tracked
+!dist/*.ipk

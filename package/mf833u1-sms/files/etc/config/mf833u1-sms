@@ -1,0 +1,83 @@
+# ZTE MF833U1 OpenWrt SMS Forwarder Configuration
+# 修改配置后执行:
+#   mf833u1-sms test                   # 立即发一条测试消息验证所有已启用通道
+#   /etc/init.d/mf833u1-sms restart    # 重启服务生效
+#   logread -e mf833u1-sms             # 查看实时运行日志
+
+config global 'main'
+	# 总开关：配置好下方任意一个通道后改为 '1'
+	option enabled '0'
+	# MF833U1 管理 IP（出厂默认 192.168.0.1，注意不要与 R2S LAN 网段冲突）
+	option host '192.168.0.1'
+	# 通知标题里的设备标签（方便多张卡/多根棒子区分）
+	option device_name 'MF833U1'
+	# 读取存储位置：all（机身+SIM）/ nv（仅机身）/ sim（仅SIM卡）
+	option store 'all'
+	# 仅转发收件箱短信（tag 0/1），过滤掉自己发出的短信与草稿
+	option inbox_only '1'
+	# 轮询间隔（秒），建议 5~15
+	option interval '10'
+	# HTTP 请求超时（秒）
+	option timeout '8'
+	# 首次启动（state_file 不存在时）跳过历史旧短信；后续重启 R2S 不会跳过停机期间新短信
+	option skip_existing '1'
+	# 全部已启用通道转发成功后自动删除棒子里的该条短信（防 SIM/机身存储爆满，默认关闭）
+	option auto_delete '0'
+	# 已转发去重状态文件（存放在持久化目录，重启不丢）
+	option state_file '/etc/mf833u1-sms/seen.json'
+	# 通知正文是否附带发件人/时间/存储等元信息
+	option include_meta '1'
+	# 自动提取 4~8 位验证码（标题高亮 + Bark 自动复制到剪贴板）
+	option extract_code '1'
+
+# ------------------------------------------------------------------
+# 支持同时启用多个推送通道（enabled='1'），各通道独立重试互不阻塞
+# ------------------------------------------------------------------
+
+config target 'feishu'
+	option enabled '0'
+	option type 'feishu'
+	option url 'https://open.feishu.cn/open-apis/bot/v2/hook/YOUR_HOOK_ID'
+	# 可选：飞书自定义机器人安全设置勾选“签名校验”时填入
+	option secret ''
+	# 可选代理，例如 http://127.0.0.1:7890 或 socks5h://127.0.0.1:1080
+	option proxy ''
+
+config target 'telegram'
+	option enabled '0'
+	option type 'telegram'
+	option bot_token ''
+	option chat_id ''
+	# 可替换为自建反代域名，如 https://tg-proxy.example.com
+	option api_base 'https://api.telegram.org'
+	# R2S 旁路/代理端口，如 http://127.0.0.1:7890 或 socks5h://127.0.0.1:1080
+	option proxy ''
+
+config target 'bark'
+	option enabled '0'
+	option type 'bark'
+	# 支持自建 Bark 服务器
+	option server 'https://api.day.app'
+	option key ''
+	option group 'MF833U1'
+	# 通知级别：active / timeSensitive（时效性，验证码推荐）/ passive
+	option level 'timeSensitive'
+	option sound ''
+	# 识别到验证码时自动附带 copy/autoCopy 字段
+	option auto_copy '1'
+	option proxy ''
+
+config target 'dingtalk'
+	option enabled '0'
+	option type 'dingtalk'
+	option url 'https://oapi.dingtalk.com/robot/send?access_token=YOUR_TOKEN'
+	# 钉钉机器人勾选“加签”时的 SEC... 密钥
+	option secret ''
+	option proxy ''
+
+config target 'webhook'
+	option enabled '0'
+	option type 'generic'
+	option url ''
+	option bearer_token ''
+	option proxy ''

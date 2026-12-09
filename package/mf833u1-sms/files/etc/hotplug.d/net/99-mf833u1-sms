@@ -1,0 +1,26 @@
+#!/bin/sh
+# Wake mf833u1-sms forwarder when ZTE MF833U1 USB CDC-ECM interface comes up
+
+[ "$ACTION" = "add" ] || [ "$ACTION" = "move" ] || exit 0
+[ -n "$INTERFACE" ] || exit 0
+
+SYS_DEV="/sys/class/net/$INTERFACE/device"
+[ -d "$SYS_DEV" ] || exit 0
+
+# Check USB idVendor == 19d2 (ZTE) in parent USB device
+VENDOR=""
+for p in "$SYS_DEV/.." "$SYS_DEV/../.."; do
+	if [ -f "$p/idVendor" ]; then
+		VENDOR="$(cat "$p/idVendor" 2>/dev/null)"
+		break
+	fi
+done
+
+[ "$VENDOR" = "19d2" ] || exit 0
+
+logger -t mf833u1-sms "Detected ZTE USB modem interface: $INTERFACE ($ACTION)"
+
+PIDFILE="/var/run/mf833u1-sms.pid"
+if [ -f "$PIDFILE" ]; then
+	(sleep 5 && kill -USR1 "$(cat "$PIDFILE")" 2>/dev/null) &
+fi

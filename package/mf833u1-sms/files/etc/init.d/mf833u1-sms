@@ -1,0 +1,69 @@
+#!/bin/sh /etc/rc.common
+
+START=95
+STOP=10
+USE_PROCD=1
+
+PROG="/usr/libexec/mf833u1-sms/mf833u1_ctl.py"
+CONF="/etc/config/mf833u1-sms"
+PIDFILE="/var/run/mf833u1-sms.pid"
+
+EXTRA_COMMANDS="test_push poll_now status_modem"
+EXTRA_HELP="	test_push    Send a synthetic test SMS to all enabled targets
+	poll_now     Wake the running daemon to poll immediately (SIGUSR1)
+	status_modem Query current MF833U1 RF/SIM/TTL status"
+
+start_service() {
+	local enabled state_file state_dir
+
+	config_load "mf833u1-sms"
+	config_get_bool enabled main enabled 0
+	[ "$enabled" -eq 1 ] || {
+		logger -t mf833u1-sms "Service is disabled in $CONF (option enabled '0')"
+		return 0
+	}
+
+	if [ ! -x /usr/bin/python3 ]; then
+		logger -t mf833u1-sms -p daemon.err "python3 not found! Install: opkg install python3-light python3-urllib python3-openssl ca-bundle"
+		return 1
+	fi
+
+	config_get state_file main state_file "/etc/mf833u1-sms/seen.json"
+	state_dir="$(dirname "$state_file")"
+	[ -n "$state_dir" ] && mkdir -p "$state_dir"
+
+	procd_open_instance "forwarder"
+	procd_set_param command /usr/bin/python3 -u "$PROG" --uci "$CONF" forward
+	# Crash auto-restart: threshold=3600s, timeout=10s, retry=0 (unlimited)
+	procd_set_param respawn 3600 10 0
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_set_param pidfile "$PIDFILE"
+	procd_set_param file "$CONF"
+	procd_close_instance
+}
+
+service_triggers() {
+	procd_add_reload_trigger "mf833u1-sms"
+}
+
+reload_service() {
+	stop
+	start
+}
+
+test_push() {
+	/usr/bin/python3 -u "$PROG" --uci "$CONF" test "$@"
+}
+
+status_modem() {
+	/usr/bin/python3 -u "$PROG" --uci "$CONF" status
+}
+
+poll_now() {
+	if [ -f "$PIDFILE" ]; then
+		kill -USR1 "$(cat "$PIDFILE")" 2>/dev/null && echo "Signaled mf833u1-sms to poll now." && return 0
+	fi
+	echo "mf833u1-sms is not running." >&2
+	return 1
+}

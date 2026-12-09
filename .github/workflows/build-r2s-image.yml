@@ -1,0 +1,130 @@
+name: Build NanoPi R2S MF833U1 Custom Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      distro:
+        description: "Firmware distribution"
+        type: choice
+        default: "immortalwrt"
+        options:
+          - immortalwrt
+          - openwrt
+      version:
+        description: "OpenWrt / ImmortalWrt release version (e.g. 24.10.1, 23.05.5)"
+        type: string
+        default: "24.10.1"
+      modem_mode:
+        description: "Default ZTE MF833U1 network mode (wan = 4G WAN+SMS, sms-only = SMS gateway only)"
+        type: choice
+        default: "wan"
+        options:
+          - wan
+          - sms-only
+          - manual
+      lan_ip:
+        description: "Default R2S LAN IP (must NOT be 192.168.0.x)"
+        type: string
+        default: "192.168.1.1"
+      hostname:
+        description: "Default R2S hostname"
+        type: string
+        default: "R2S-MF833U1"
+      rootfs_size:
+        description: "Rootfs partition size in MB"
+        type: string
+        default: "256"
+      extra_packages:
+        description: "Extra packages (space-separated, e.g. luci-theme-argon htop nano)"
+        type: string
+        default: ""
+      publish_release:
+        description: "Also publish as a GitHub Release"
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-r2s-image:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install ImageBuilder host dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            ca-certificates curl zstd xz-utils tar gzip bzip2 unzip \
+            file gawk gettext git make build-essential python3 rsync \
+            libncurses-dev libssl-dev zlib1g-dev swig xsltproc nodejs
+
+      - name: Validate repository scripts, Python, LuCI JS & JSON
+        run: |
+          python3 -m py_compile mf833u1_ctl.py package/luci-app-mf833u1-sms/root/usr/libexec/rpcd/luci.mf833u1-sms
+          python3 -m json.tool package/luci-app-mf833u1-sms/root/usr/share/luci/menu.d/luci-app-mf833u1-sms.json > /dev/null
+          python3 -m json.tool package/luci-app-mf833u1-sms/root/usr/share/rpcd/acl.d/luci-app-mf833u1-sms.json > /dev/null
+          for f in package/luci-app-mf833u1-sms/htdocs/luci-static/resources/view/mf833u1-sms/*.js; do
+            node --check "$f"
+          done
+          bash -n build-ipk.sh imagebuilder/build-r2s-image.sh
+          sh -n scripts/install-r2s.sh scripts/setup-r2s-wan.sh \
+            package/mf833u1-sms/files/etc/init.d/mf833u1-sms \
+            package/mf833u1-sms/files/etc/hotplug.d/net/99-mf833u1-sms \
+            package/mf833u1-sms/files/usr/bin/mf833u1-sms \
+            package/luci-app-mf833u1-sms/root/etc/uci-defaults/40_luci-mf833u1-sms \
+            imagebuilder/files/etc/hotplug.d/net/90-mf833u1-wwan
+
+      - name: Cache ImageBuilder archive
+        uses: actions/cache@v4
+        with:
+          path: imagebuilder/cache
+          key: ib-${{ github.event.inputs.distro || 'immortalwrt' }}-${{ github.event.inputs.version || '24.10.1' }}-rockchip-armv8
+
+      - name: Build NanoPi R2S custom firmware & IPKs
+        env:
+          DISTRO: ${{ github.event.inputs.distro || 'immortalwrt' }}
+          VERSION: ${{ github.event.inputs.version || '24.10.1' }}
+          MODEM_MODE: ${{ github.event.inputs.modem_mode || 'wan' }}
+          LAN_IP: ${{ github.event.inputs.lan_ip || '192.168.1.1' }}
+          HOSTNAME: ${{ github.event.inputs.hostname || 'R2S-MF833U1' }}
+          ROOTFS_SIZE: ${{ github.event.inputs.rootfs_size || '256' }}
+          EXTRA_PACKAGES: ${{ github.event.inputs.extra_packages || '' }}
+        run: |
+          bash imagebuilder/build-r2s-image.sh \
+            --distro "$DISTRO" \
+            --version "$VERSION" \
+            --modem-mode "$MODEM_MODE" \
+            --lan-ip "$LAN_IP" \
+            --hostname "$HOSTNAME" \
+            --rootfs-size "$ROOTFS_SIZE" \
+            --extra-packages "$EXTRA_PACKAGES"
+
+      - name: Upload firmware & IPK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: r2s-mf833u1-${{ github.event.inputs.distro || 'immortalwrt' }}-${{ github.event.inputs.version || '24.10.1' }}-${{ github.event.inputs.modem_mode || 'wan' }}
+          path: |
+            imagebuilder/out/*
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.publish_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('r2s-{0}-{1}-{2}', github.event.inputs.distro || 'immortalwrt', github.event.inputs.version || '24.10.1', github.run_number) }}
+          name: "NanoPi R2S MF833U1 (${{ github.event.inputs.distro || 'immortalwrt' }} ${{ github.event.inputs.version || '24.10.1' }})"
+          body: |
+            ### NanoPi R2S (`rockchip/armv8`, `friendlyarm_nanopi-r2s`) 定制镜像
+            - **底层固件**：`${{ github.event.inputs.distro || 'immortalwrt' }}` `${{ github.event.inputs.version || '24.10.1' }}`
+            - **默认 LAN IP**：`${{ github.event.inputs.lan_ip || '192.168.1.1' }}`（避开 MF833U1 的 `192.168.0.1/24`）
+            - **默认棒子接入模式**：`${{ github.event.inputs.modem_mode || 'wan' }}`
+            - **预装组件**：`kmod-usb-net-cdc-ether`、Python 3 最小运行集、`luci` (中文)、`mf833u1-sms`、`luci-app-mf833u1-sms`
+            - 推荐刷写 `*-squashfs-sysupgrade.img.gz` 到 MicroSD 卡。
+          files: |
+            imagebuilder/out/*
