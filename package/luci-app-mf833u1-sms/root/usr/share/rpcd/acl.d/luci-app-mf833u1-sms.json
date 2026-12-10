@@ -1,12 +1,16 @@
 {
 	"luci-app-mf833u1-sms": {
-		"description": "Grant access to ZTE MF833U1 4G modem status, SMS and forwarder settings",
+		"description": "Grant access to ZTE MF833U1 4G modem control, SMS forwarder, and lpac eSIM management",
 		"read": {
 			"ubus": {
 				"luci.mf833u1-sms": [
 					"status",
 					"sms_list",
-					"get_logs"
+					"get_logs",
+					"esim_status",
+					"esim_chip_info",
+					"esim_profile_list",
+					"esim_notifications"
 				]
 			},
 			"uci": [
@@ -21,7 +25,18 @@
 					"test_push",
 					"poll_now",
 					"service_action",
-					"set_net_mode"
+					"set_net_mode",
+					"set_ttl",
+					"set_cdrom",
+					"set_roam",
+					"set_usbname",
+					"modem_reboot",
+					"set_wwan_mode",
+					"esim_profile_download",
+					"esim_profile_action",
+					"esim_notifications",
+					"esim_refresh_modem",
+					"esim_save_config"
 				]
 			},
 			"uci": [

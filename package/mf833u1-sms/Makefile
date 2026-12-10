@@ -28,10 +28,11 @@ define Build/Compile
 endef
 
 define Package/mf833u1-sms/install
-	$(INSTALL_DIR) $(1)/etc/config $(1)/etc/init.d $(1)/etc/hotplug.d/net $(1)/etc/mf833u1-sms $(1)/usr/bin $(1)/usr/libexec/mf833u1-sms
+	$(INSTALL_DIR) $(1)/etc/config $(1)/etc/init.d $(1)/etc/hotplug.d/net $(1)/etc/hotplug.d/usb $(1)/etc/mf833u1-sms $(1)/usr/bin $(1)/usr/libexec/mf833u1-sms
 	$(INSTALL_CONF) ./files/etc/config/mf833u1-sms $(1)/etc/config/mf833u1-sms
 	$(INSTALL_BIN) ./files/etc/init.d/mf833u1-sms $(1)/etc/init.d/mf833u1-sms
 	$(INSTALL_BIN) ./files/etc/hotplug.d/net/99-mf833u1-sms $(1)/etc/hotplug.d/net/99-mf833u1-sms
+	$(INSTALL_BIN) ./files/etc/hotplug.d/usb/99-mf833u1-serial $(1)/etc/hotplug.d/usb/99-mf833u1-serial
 	$(INSTALL_BIN) ./files/usr/bin/mf833u1-sms $(1)/usr/bin/mf833u1-sms
 	$(INSTALL_BIN) ../../mf833u1_ctl.py $(1)/usr/libexec/mf833u1-sms/mf833u1_ctl.py
 endef

@@ -1,6 +1,6 @@
 {
 	"admin/services/mf833u1-sms": {
-		"title": "MF833U1 4G 短信转发",
+		"title": "MF833U1 4G 控制台",
 		"order": 60,
 		"action": {
 			"type": "firstchild"
@@ -11,27 +11,35 @@
 		}
 	},
 	"admin/services/mf833u1-sms/overview": {
-		"title": "状态概览",
+		"title": "概览与棒子控制",
 		"order": 10,
 		"action": {
 			"type": "view",
 			"path": "mf833u1-sms/overview"
 		}
 	},
-	"admin/services/mf833u1-sms/settings": {
-		"title": "转发设置",
+	"admin/services/mf833u1-sms/sms": {
+		"title": "短信收发",
 		"order": 20,
 		"action": {
 			"type": "view",
-			"path": "mf833u1-sms/settings"
+			"path": "mf833u1-sms/sms"
 		}
 	},
-	"admin/services/mf833u1-sms/sms": {
-		"title": "短信收发",
+	"admin/services/mf833u1-sms/esim": {
+		"title": "eSIM 管理",
 		"order": 30,
 		"action": {
 			"type": "view",
-			"path": "mf833u1-sms/sms"
+			"path": "mf833u1-sms/esim"
+		}
+	},
+	"admin/services/mf833u1-sms/settings": {
+		"title": "转发设置",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "mf833u1-sms/settings"
 		}
 	}
 }

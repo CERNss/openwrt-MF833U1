@@ -7,5 +7,24 @@ uci -q batch <<-EOF >/dev/null
 	commit ucitrack
 EOF
 
+# Raise rpcd / uhttpd timeouts so lpac eSIM profile downloads (up to ~95s) do not time out
+cur_rpcd="$(uci -q get rpcd.@rpcd[0].timeout || echo 30)"
+if [ "$cur_rpcd" -lt 120 ] 2>/dev/null; then
+	uci -q set rpcd.@rpcd[0].timeout='120'
+	uci -q commit rpcd
+fi
+
+cur_script="$(uci -q get uhttpd.main.script_timeout || echo 60)"
+if [ "$cur_script" -lt 150 ] 2>/dev/null; then
+	uci -q set uhttpd.main.script_timeout='150'
+	uci -q commit uhttpd
+fi
+
+cur_net="$(uci -q get uhttpd.main.network_timeout || echo 30)"
+if [ "$cur_net" -lt 150 ] 2>/dev/null; then
+	uci -q set uhttpd.main.network_timeout='150'
+	uci -q commit uhttpd
+fi
+
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/ 2>/dev/null || true
 exit 0

@@ -81,3 +81,17 @@ config target 'webhook'
 	option url ''
 	option bearer_token ''
 	option proxy ''
+
+# ------------------------------------------------------------------
+# eSIM 管理配置（lpac AT 串口模式，适用于 520eSIM / 9eSIM / ESTKme 等实体 eUICC 卡）
+# ------------------------------------------------------------------
+
+config esim 'esim'
+	# MF833U1 AT 串口路径（19d2:0536 自动绑定后默认 /dev/ttyUSB0）
+	option at_device '/dev/ttyUSB0'
+	# ISD-R AID（标准商用卡默认 A0000005591010FFFFFFFF8900000100，留空即用默认）
+	option custom_aid ''
+	# 可选：空中下载海外 eSIM (SM-DP+) 时的 HTTP/SOCKS 代理
+	option proxy ''
+	# 切换/启用 Profile 后自动执行 AT+CFUN=0/1 刷新基带以立即注册新卡
+	option auto_refresh '1'

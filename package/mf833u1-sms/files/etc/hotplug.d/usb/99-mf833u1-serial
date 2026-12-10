@@ -1,0 +1,15 @@
+#!/bin/sh
+# Auto-bind ZTE MF833U1 (19d2:0536) AT serial ports to option1 driver on USB hotplug
+# Exposes /dev/ttyUSB0 and /dev/ttyUSB1 for AT commands & lpac eSIM APDU without affecting eth2 (CDC_ECM).
+
+[ "$ACTION" = "add" ] || [ "$ACTION" = "bind" ] || exit 0
+
+case "${PRODUCT:-}" in
+	19d2/536/*|19d2/0536/*)
+		modprobe option 2>/dev/null || true
+		if [ -w /sys/bus/usb-serial/drivers/option1/new_id ]; then
+			echo "19d2 0536" > /sys/bus/usb-serial/drivers/option1/new_id 2>/dev/null || true
+			logger -t mf833u1-sms "Bound ZTE MF833U1 (19d2:0536) AT serial ports to option1"
+		fi
+		;;
+esac

@@ -1,19 +1,27 @@
 #!/usr/bin/python3
 """
 OpenWrt rpcd backend for luci-app-mf833u1-sms (ubus object: luci.mf833u1-sms).
-Reuses /usr/libexec/mf833u1-sms/mf833u1_ctl.py directly with zero shell injection risk.
+Covers:
+  - MF833U1 RF / SIM / modd (:8088) status & hardware controls (TTL / CDROM / Roaming / USB Name / Reboot / WWAN mode)
+  - SMS inbox/outbox management & multi-channel forwarder daemon control
+  - eSIM management via lpac (AT APDU backend over /dev/ttyUSB0) + auto-binding ZTE 19d2:0536 serial ports
 """
 import datetime
+import glob
 import json
 import os
+import select
+import shutil
 import signal
 import subprocess
 import sys
+import termios
 import time
 
 LIB_DIR = os.environ.get("MF833U1_LIB_DIR", "/usr/libexec/mf833u1-sms")
 CONF_PATH = os.environ.get("MF833U1_CONF", "/etc/config/mf833u1-sms")
 PID_FILE = "/var/run/mf833u1-sms.pid"
+DEFAULT_ISD_R_AID = "A0000005591010FFFFFFFF8900000100"
 
 if LIB_DIR not in sys.path:
     sys.path.insert(0, LIB_DIR)
@@ -36,12 +44,48 @@ METHODS = {
     "poll_now": {},
     "service_action": {"action": "str"},
     "set_net_mode": {"mode": "str"},
+    "set_ttl": {"val": 0},
+    "set_cdrom": {"step2": "str"},
+    "set_roam": {"enable": True},
+    "set_usbname": {"name": "str"},
+    "modem_reboot": {},
+    "set_wwan_mode": {"mode": "str"},
     "get_logs": {"lines": 80},
+    "esim_status": {},
+    "esim_save_config": {"at_device": "str", "custom_aid": "str", "proxy": "str", "auto_refresh": True},
+    "esim_chip_info": {"device": "str", "custom_aid": "str"},
+    "esim_profile_list": {"device": "str", "custom_aid": "str"},
+    "esim_profile_download": {
+        "activation_code": "str",
+        "smdp": "str",
+        "matching_id": "str",
+        "confirm_code": "str",
+        "imei": "str",
+        "device": "str",
+        "custom_aid": "str",
+        "proxy": "str",
+    },
+    "esim_profile_action": {
+        "action": "str",
+        "iccid": "str",
+        "nickname": "str",
+        "refresh_modem": True,
+        "device": "str",
+        "custom_aid": "str",
+    },
+    "esim_notifications": {
+        "action": "str",
+        "seq_number": 0,
+        "device": "str",
+        "custom_aid": "str",
+        "proxy": "str",
+    },
+    "esim_refresh_modem": {"device": "str"},
 }
 
 
 def _load_ctx():
-    uci_cfg = ctl.parse_uci_file(CONF_PATH) if os.path.exists(CONF_PATH) else {"global": {}, "targets": []}
+    uci_cfg = ctl.parse_uci_file(CONF_PATH) if os.path.exists(CONF_PATH) else {"global": {}, "targets": [], "esim": {}}
     g = uci_cfg.get("global", {})
     host = (g.get("host") or "192.168.0.1").strip()
     try:
@@ -64,7 +108,6 @@ def _get_service_pid():
         except Exception:
             pass
 
-    # Fallback: check procd via ubus
     try:
         proc = subprocess.run(
             ["ubus", "call", "service", "list", '{"name":"mf833u1-sms"}'],
@@ -129,6 +172,193 @@ def _detect_usb_net():
     return info
 
 
+def _ensure_zte_serial_bound():
+    """Ensure ZTE MF833U1 (19d2:0536) AT serial ports are bound to option1."""
+    if glob.glob("/dev/ttyUSB*"):
+        return
+    try:
+        subprocess.run(["modprobe", "option"], capture_output=True, timeout=3)
+    except Exception:
+        pass
+    new_id_path = "/sys/bus/usb-serial/drivers/option1/new_id"
+    if os.path.exists(new_id_path):
+        try:
+            with open(new_id_path, "w", encoding="utf-8") as f:
+                f.write("19d2 0536\n")
+            time.sleep(0.6)
+        except Exception:
+            pass
+
+
+def _find_lpac_bin():
+    # OpenWrt's /usr/bin/lpac wrapper overwrites LPAC_APDU from /etc/config/lpac,
+    # so prefer calling the real ELF binary /usr/lib/lpac directly when present.
+    for cand in ("/usr/lib/lpac", "/usr/bin/lpac", shutil.which("lpac") or ""):
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return ""
+
+
+def _send_at_commands(device, commands, per_cmd_wait=1.2):
+    if not device or not os.path.exists(device):
+        raise RuntimeError(f"AT 串口不存在：{device}")
+    fd = os.open(device, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        attrs = termios.tcgetattr(fd)
+        attrs[0] = attrs[1] = attrs[3] = 0
+        attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        outputs = []
+        for cmd in commands:
+            for _ in range(5):
+                if select.select([fd], [], [], 0.03)[0]:
+                    try:
+                        os.read(fd, 4096)
+                    except BlockingIOError:
+                        break
+                else:
+                    break
+            os.write(fd, (cmd + "\r").encode("ascii", errors="ignore"))
+            buf = b""
+            end = time.time() + per_cmd_wait
+            while time.time() < end:
+                if select.select([fd], [], [], 0.1)[0]:
+                    try:
+                        buf += os.read(fd, 4096)
+                    except BlockingIOError:
+                        pass
+                    if b"\nOK\r" in buf or b"OK\r\n" in buf or b"ERROR" in buf:
+                        break
+            outputs.append(buf.decode("utf-8", errors="replace").strip())
+        return outputs
+    finally:
+        os.close(fd)
+
+
+def _check_sim_ready_quick(device):
+    """Fast 0.5s check via AT+CPIN? so lpac does not hang on empty SIM slot."""
+    try:
+        res = _send_at_commands(device, ["AT", "AT+CPIN?"], per_cmd_wait=0.8)
+        cpin = res[-1] if res else ""
+        if "SIM not inserted" in cpin or "CME ERROR: 10" in cpin:
+            return False, "未检测到 SIM / eSIM 卡，请先将实体 eSIM 卡（520eSIM / 9eSIM / ESTKme 等）插入 MF833U1 卡槽。"
+        return True, cpin
+    except Exception:
+        return True, ""
+
+
+def _parse_lpac_ndjson(stdout_text):
+    lpa_payload = None
+    progress = []
+    other_lines = []
+    for raw_line in (stdout_text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+            if isinstance(obj, dict):
+                if obj.get("type") == "lpa":
+                    lpa_payload = obj.get("payload")
+                elif obj.get("type") == "progress":
+                    progress.append(obj.get("payload"))
+                else:
+                    other_lines.append(obj)
+                continue
+        except Exception:
+            pass
+        other_lines.append(line)
+    return lpa_payload, progress, other_lines
+
+
+def _run_lpac(args, device="", custom_aid="", proxy="", timeout=25, require_sim=True):
+    lpac_bin = _find_lpac_bin()
+    if not lpac_bin:
+        return {
+            "ok": False,
+            "error": "未找到 lpac 程序，请先在 R2S 上安装 lpac（apk add lpac 或 opkg install lpac）。",
+        }
+
+    _ensure_zte_serial_bound()
+    uci_cfg = ctl.parse_uci_file(CONF_PATH) if os.path.exists(CONF_PATH) else {}
+    esim_cfg = uci_cfg.get("esim", {})
+
+    dev = (device or esim_cfg.get("at_device") or "/dev/ttyUSB0").strip()
+    aid = (custom_aid if custom_aid is not None and custom_aid != "" else esim_cfg.get("custom_aid") or "").strip()
+    px = (proxy if proxy is not None and proxy != "" else esim_cfg.get("proxy") or "").strip()
+
+    if not os.path.exists(dev):
+        avail = sorted(glob.glob("/dev/ttyUSB*"))
+        return {
+            "ok": False,
+            "error": f"AT 串口 {dev} 不存在（当前可用：{', '.join(avail) if avail else '无'}）。请确认 MF833U1 已插入 R2S。",
+        }
+
+    if require_sim:
+        sim_ok, sim_msg = _check_sim_ready_quick(dev)
+        if not sim_ok:
+            return {"ok": False, "error": sim_msg, "sim_missing": True}
+
+    env = dict(os.environ)
+    env["LPAC_APDU"] = "at"
+    env["LPAC_APDU_AT_DEVICE"] = dev
+    env["LPAC_HTTP"] = "curl"
+    env["LPAC_CUSTOM_ISD_R_AID"] = aid or DEFAULT_ISD_R_AID
+    if px:
+        env["http_proxy"] = px
+        env["https_proxy"] = px
+        env["HTTP_PROXY"] = px
+        env["HTTPS_PROXY"] = px
+        env["all_proxy"] = px
+
+    try:
+        proc = subprocess.run(
+            [lpac_bin] + list(args),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "error": f"lpac 执行超时（>{timeout}s）：请确认已插入支持 eUICC 的实体 eSIM 卡、AT 串口（{dev}）正确，且下载时网络/代理畅通。",
+        }
+    except Exception as e:
+        return {"ok": False, "error": f"调用 lpac 失败：{e}"}
+
+    payload, progress, other = _parse_lpac_ndjson(proc.stdout)
+    stderr_txt = (proc.stderr or "").strip()
+
+    if isinstance(payload, dict):
+        code = payload.get("code", proc.returncode)
+        if code == 0:
+            return {
+                "ok": True,
+                "data": payload.get("data"),
+                "message": payload.get("message", "success"),
+                "progress": progress,
+            }
+        err_msg = payload.get("message") or str(payload.get("data") or "") or stderr_txt or f"lpac 返回错误码 {code}"
+        if err_msg == "euicc_init":
+            err_msg = "无法初始化 eUICC 芯片（euicc_init）：请确认插槽内是实体 eSIM 卡（520eSIM / 9eSIM / ESTKme），而非普通 SIM 卡，或检查自定义 ISD-R AID。"
+        return {
+            "ok": False,
+            "code": code,
+            "error": err_msg,
+            "data": payload.get("data"),
+            "progress": progress,
+            "stderr": stderr_txt,
+        }
+
+    return {
+        "ok": proc.returncode == 0,
+        "error": stderr_txt or (proc.stdout or "").strip() or f"lpac 退出码 {proc.returncode}",
+        "raw": proc.stdout,
+        "other": other,
+    }
+
+
 def handle_status(_params):
     uci_cfg, g, host, client = _load_ctx()
     pid = _get_service_pid()
@@ -172,7 +402,6 @@ def handle_status(_params):
 
     try:
         modem = client.status()
-        # Query /api/ttl if modd exists and doesn't already expose ttl details
         if "modd" in modem and isinstance(modem["modd"], dict):
             if not any("ttl" in k.lower() for k in modem["modd"].keys()):
                 ttl_info = client.modd_ttl()
@@ -324,6 +553,77 @@ def handle_set_net_mode(params):
     return {"ok": True, "mode": mode, "result": resp}
 
 
+def handle_set_ttl(params):
+    try:
+        val = int(params.get("val", 64))
+    except Exception:
+        return {"ok": False, "error": "TTL 参数无效"}
+    if val not in (0, 64, 65, 128):
+        return {"ok": False, "error": "仅支持 TTL 值：0（关闭）、64、65、128"}
+    _uci_cfg, _g, _host, client = _load_ctx()
+    res = client.set_ttl(val)
+    if not res or not res.get("ok"):
+        return {"ok": False, "error": (res or {}).get("error") or "无法连接棒子 :8088 助手"}
+    return {"ok": True, "modd": res}
+
+
+def handle_set_cdrom(params):
+    step2 = str(params.get("step2") or "").strip()
+    if step2 not in ("0", "2"):
+        return {"ok": False, "error": "step2 仅支持 0（隐藏）或 2（恢复）"}
+    _uci_cfg, _g, _host, client = _load_ctx()
+    res = client.set_cdrom(step2)
+    if not res or not res.get("ok"):
+        return {"ok": False, "error": (res or {}).get("error") or "无法连接棒子 :8088 助手"}
+    return {"ok": True, "modd": res}
+
+
+def handle_set_roam(params):
+    enable = ctl.str_to_bool(params.get("enable"), default=False)
+    _uci_cfg, _g, _host, client = _load_ctx()
+    res = client.set_roam(enable)
+    return {"ok": True, "roam": "on" if enable else "off", "result": res}
+
+
+def handle_set_usbname(params):
+    name = str(params.get("name") or "").strip()
+    if len(name) < 2 or len(name) > 32:
+        return {"ok": False, "error": "USB 名称长度需为 2~32 个 ASCII 字符"}
+    _uci_cfg, _g, _host, client = _load_ctx()
+    res = client.set_usbname(name)
+    if not res or not res.get("ok"):
+        return {"ok": False, "error": (res or {}).get("error") or "修改 USB 名称失败"}
+    return {"ok": True, "modd": res}
+
+
+def handle_modem_reboot(_params):
+    _uci_cfg, _g, _host, client = _load_ctx()
+    res = client.modem_reboot()
+    return {"ok": True, "result": res or {"msg": "rebooting"}}
+
+
+def handle_set_wwan_mode(params):
+    mode = str(params.get("mode") or "").strip()
+    if mode not in ("wan", "sms-only"):
+        return {"ok": False, "error": "仅支持 wan 或 sms-only 模式"}
+    script = "/usr/bin/mf833u1-setup-wan"
+    if not os.path.isfile(script):
+        return {"ok": False, "error": f"未找到网卡配置脚本：{script}"}
+    proc = subprocess.run(
+        [script, f"--{mode}"],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    return {
+        "ok": proc.returncode == 0,
+        "mode": mode,
+        "stdout": proc.stdout.strip(),
+        "stderr": proc.stderr.strip(),
+        "error": proc.stderr.strip() if proc.returncode != 0 else "",
+    }
+
+
 def handle_get_logs(params):
     try:
         lines = max(10, min(200, int(params.get("lines") or 80)))
@@ -342,6 +642,239 @@ def handle_get_logs(params):
         return {"ok": False, "logs": "", "error": str(e)}
 
 
+# --- eSIM (lpac) Handlers ---
+
+def handle_esim_status(_params):
+    _ensure_zte_serial_bound()
+    uci_cfg = ctl.parse_uci_file(CONF_PATH) if os.path.exists(CONF_PATH) else {}
+    esim_cfg = uci_cfg.get("esim", {})
+    lpac_bin = _find_lpac_bin()
+    at_devices = sorted(glob.glob("/dev/ttyUSB*"))
+    at_dev = (esim_cfg.get("at_device") or "/dev/ttyUSB0").strip()
+    if at_dev not in at_devices and at_devices:
+        at_dev = at_devices[0]
+
+    lpac_ver = ""
+    if lpac_bin:
+        try:
+            p = subprocess.run([lpac_bin, "version"], capture_output=True, text=True, timeout=5)
+            payload, _, _ = _parse_lpac_ndjson(p.stdout)
+            if isinstance(payload, dict) and payload.get("code") == 0:
+                raw_ver = str(payload.get("data") or "").strip()
+                lpac_ver = "2.3.0 (OpenWrt)" if (not raw_ver or "unknown" in raw_ver) else raw_ver
+        except Exception:
+            lpac_ver = "installed"
+
+    return {
+        "ok": True,
+        "lpac_installed": bool(lpac_bin),
+        "lpac_bin": lpac_bin,
+        "lpac_version": lpac_ver,
+        "at_device": at_dev,
+        "at_devices": at_devices,
+        "custom_aid": esim_cfg.get("custom_aid") or "",
+        "default_aid": DEFAULT_ISD_R_AID,
+        "proxy": esim_cfg.get("proxy") or "",
+        "auto_refresh": ctl.str_to_bool(esim_cfg.get("auto_refresh"), default=True),
+    }
+
+
+def handle_esim_save_config(params):
+    at_dev = str(params.get("at_device") or "/dev/ttyUSB0").strip()
+    custom_aid = str(params.get("custom_aid") or "").strip()
+    proxy = str(params.get("proxy") or "").strip()
+    auto_refresh = "1" if ctl.str_to_bool(params.get("auto_refresh"), default=True) else "0"
+
+    cmds = [
+        ["uci", "set", "mf833u1-sms.esim=esim"],
+        ["uci", "set", f"mf833u1-sms.esim.at_device={at_dev}"],
+        ["uci", "set", f"mf833u1-sms.esim.custom_aid={custom_aid}"],
+        ["uci", "set", f"mf833u1-sms.esim.proxy={proxy}"],
+        ["uci", "set", f"mf833u1-sms.esim.auto_refresh={auto_refresh}"],
+        ["uci", "commit", "mf833u1-sms"],
+    ]
+    for c in cmds:
+        p = subprocess.run(c, capture_output=True, text=True, timeout=5)
+        if p.returncode != 0:
+            return {"ok": False, "error": p.stderr.strip() or "保存 UCI 配置失败"}
+
+    # Also keep /etc/config/lpac aligned so CLI `lpac` works out of the box
+    if os.path.exists("/etc/config/lpac"):
+        for c in [
+            ["uci", "set", "lpac.global.apdu_backend=at"],
+            ["uci", "set", f"lpac.global.custom_isd_r_aid={custom_aid or DEFAULT_ISD_R_AID}"],
+            ["uci", "set", f"lpac.at.device={at_dev}"],
+            ["uci", "commit", "lpac"],
+        ]:
+            subprocess.run(c, capture_output=True, timeout=5)
+
+    return {"ok": True}
+
+
+def handle_esim_chip_info(params):
+    res = _run_lpac(
+        ["chip", "info"],
+        device=params.get("device", ""),
+        custom_aid=params.get("custom_aid", ""),
+        timeout=20,
+    )
+    if not res.get("ok"):
+        return res
+    data = res.get("data") or {}
+    ei2 = data.get("EUICCInfo2") or {}
+    ext = ei2.get("extCardResource") or {}
+    return {
+        "ok": True,
+        "eid": data.get("eidValue") or "",
+        "free_nvram_bytes": ext.get("freeNonVolatileMemory"),
+        "free_ram_bytes": ext.get("freeVolatileMemory"),
+        "installed_apps": ext.get("installedApplication"),
+        "profile_version": ei2.get("profileVersion") or "",
+        "svn": ei2.get("svn") or "",
+        "sas_accreditation": ei2.get("sasAcreditationNumber") or "",
+        "default_smdp": (data.get("EuiccConfiguredAddresses") or {}).get("defaultDpAddress") or "",
+        "raw": data,
+    }
+
+
+def handle_esim_profile_list(params):
+    res = _run_lpac(
+        ["profile", "list"],
+        device=params.get("device", ""),
+        custom_aid=params.get("custom_aid", ""),
+        timeout=20,
+    )
+    if not res.get("ok"):
+        return res
+    raw_list = res.get("data") or []
+    profiles = []
+    for p in raw_list:
+        if not isinstance(p, dict):
+            continue
+        profiles.append({
+            "iccid": p.get("iccid") or "",
+            "isdp_aid": p.get("isdpAid") or "",
+            "state": p.get("profileState") or "disabled",
+            "nickname": p.get("profileNickname") or "",
+            "provider": p.get("serviceProviderName") or "",
+            "name": p.get("profileName") or "",
+            "profile_class": p.get("profileClass") or "",
+        })
+    return {"ok": True, "count": len(profiles), "profiles": profiles}
+
+
+def handle_esim_profile_download(params):
+    act = str(params.get("activation_code") or "").strip()
+    smdp = str(params.get("smdp") or "").strip()
+    matching_id = str(params.get("matching_id") or "").strip()
+    confirm_code = str(params.get("confirm_code") or "").strip()
+    imei = str(params.get("imei") or "").strip()
+
+    if act:
+        # Format: LPA:1$<SM-DP+>$<MatchingID>[$<OID>[$<ConfirmCodeRequired>]]
+        cleaned = act[4:] if act.upper().startswith("LPA:") else act
+        parts = cleaned.split("$")
+        if len(parts) >= 3 and parts[0] == "1":
+            smdp = smdp or parts[1].strip()
+            matching_id = matching_id or parts[2].strip()
+        elif len(parts) >= 2 and "." in parts[0]:
+            smdp = smdp or parts[0].strip()
+            matching_id = matching_id or parts[1].strip()
+
+    if not smdp:
+        return {"ok": False, "error": "请填写完整的 LPA 激活码（LPA:1$SM-DP+$MatchingID）或手动填写 SM-DP+ 服务器地址。"}
+
+    cmd = ["profile", "download", "-s", smdp]
+    if matching_id:
+        cmd += ["-m", matching_id]
+    if confirm_code:
+        cmd += ["-c", confirm_code]
+    if imei:
+        cmd += ["-i", imei]
+
+    res = _run_lpac(
+        cmd,
+        device=params.get("device", ""),
+        custom_aid=params.get("custom_aid", ""),
+        proxy=params.get("proxy", ""),
+        timeout=95,
+    )
+    return res
+
+
+def handle_esim_refresh_modem(params):
+    _ensure_zte_serial_bound()
+    uci_cfg = ctl.parse_uci_file(CONF_PATH) if os.path.exists(CONF_PATH) else {}
+    dev = (params.get("device") or uci_cfg.get("esim", {}).get("at_device") or "/dev/ttyUSB0").strip()
+    try:
+        out0 = _send_at_commands(dev, ["AT+CFUN=0"], per_cmd_wait=2.0)
+        time.sleep(1.5)
+        out1 = _send_at_commands(dev, ["AT+CFUN=1"], per_cmd_wait=2.5)
+        return {"ok": True, "message": "已重启射频基带 (AT+CFUN=0 -> 1)，新卡约 5~10 秒重新驻网。", "output": out0 + out1}
+    except Exception as e:
+        return {"ok": False, "error": f"基带刷新失败：{e}"}
+
+
+def handle_esim_profile_action(params):
+    action = str(params.get("action") or "").strip().lower()
+    iccid = str(params.get("iccid") or "").strip()
+    nickname = str(params.get("nickname") or "").strip()
+    refresh_modem = ctl.str_to_bool(params.get("refresh_modem"), default=True)
+
+    if action not in ("enable", "disable", "delete", "nickname"):
+        return {"ok": False, "error": f"不支持的 Profile 操作：{action}"}
+    if not iccid:
+        return {"ok": False, "error": "缺少 ICCID"}
+
+    if action == "nickname":
+        cmd = ["profile", "nickname", iccid, nickname]
+    else:
+        cmd = ["profile", action, iccid]
+
+    res = _run_lpac(
+        cmd,
+        device=params.get("device", ""),
+        custom_aid=params.get("custom_aid", ""),
+        timeout=30,
+    )
+    if res.get("ok") and action in ("enable", "disable") and refresh_modem:
+        rf = handle_esim_refresh_modem({"device": params.get("device", "")})
+        res["modem_refreshed"] = rf.get("ok", False)
+        res["refresh_message"] = rf.get("message") or rf.get("error") or ""
+    return res
+
+
+def handle_esim_notifications(params):
+    action = str(params.get("action") or "list").strip().lower()
+    seq = params.get("seq_number")
+    if action == "list":
+        cmd = ["notification", "list"]
+        timeout = 20
+    elif action == "process":
+        if seq is None or str(seq).strip() == "":
+            return {"ok": False, "error": "缺少通知序号 seq_number"}
+        cmd = ["notification", "process", "-r", str(seq)]
+        timeout = 40
+    elif action == "process_all":
+        cmd = ["notification", "process", "-a", "-r"]
+        timeout = 60
+    elif action == "remove":
+        if seq is None or str(seq).strip() == "":
+            return {"ok": False, "error": "缺少通知序号 seq_number"}
+        cmd = ["notification", "remove", str(seq)]
+        timeout = 20
+    else:
+        return {"ok": False, "error": f"不支持的通知操作：{action}"}
+
+    return _run_lpac(
+        cmd,
+        device=params.get("device", ""),
+        custom_aid=params.get("custom_aid", ""),
+        proxy=params.get("proxy", ""),
+        timeout=timeout,
+    )
+
+
 HANDLERS = {
     "status": handle_status,
     "sms_list": handle_sms_list,
@@ -351,7 +884,21 @@ HANDLERS = {
     "poll_now": handle_poll_now,
     "service_action": handle_service_action,
     "set_net_mode": handle_set_net_mode,
+    "set_ttl": handle_set_ttl,
+    "set_cdrom": handle_set_cdrom,
+    "set_roam": handle_set_roam,
+    "set_usbname": handle_set_usbname,
+    "modem_reboot": handle_modem_reboot,
+    "set_wwan_mode": handle_set_wwan_mode,
     "get_logs": handle_get_logs,
+    "esim_status": handle_esim_status,
+    "esim_save_config": handle_esim_save_config,
+    "esim_chip_info": handle_esim_chip_info,
+    "esim_profile_list": handle_esim_profile_list,
+    "esim_profile_download": handle_esim_profile_download,
+    "esim_profile_action": handle_esim_profile_action,
+    "esim_notifications": handle_esim_notifications,
+    "esim_refresh_modem": handle_esim_refresh_modem,
 }
 
 

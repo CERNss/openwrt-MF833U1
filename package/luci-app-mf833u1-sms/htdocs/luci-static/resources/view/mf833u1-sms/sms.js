@@ -1,54 +1,72 @@
 'use strict';
 'require view';
-'require rpc';
-'require ui';
+'require poll';
 'require dom';
+'require view.mf833u1-sms.common as mf';
 
-var callSmsList = rpc.declare({
-	object: 'luci.mf833u1-sms',
-	method: 'sms_list',
-	params: ['store', 'inbox_only', 'limit'],
-	expect: {}
-});
+var el = mf.el;
 
-var callSmsSend = rpc.declare({
-	object: 'luci.mf833u1-sms',
-	method: 'sms_send',
-	params: ['number', 'text'],
-	expect: {}
-});
+var callSmsList = mf.declare('sms_list', ['store', 'inbox_only', 'limit'], 25);
+var callSmsSend = mf.declare('sms_send', ['number', 'text'], 25);
+var callSmsDelete = mf.declare('sms_delete', ['id'], 25);
 
-var callSmsDelete = rpc.declare({
-	object: 'luci.mf833u1-sms',
-	method: 'sms_delete',
-	params: ['id'],
-	expect: {}
-});
+var LIMIT = 50;
 
-var TAG_STYLE = {
-	'1': { label: '未读', bg: '#0275d8' },
-	'0': { label: '收件箱', bg: '#2e9e5b' },
-	'2': { label: '已发送', bg: '#6c757d' },
-	'3': { label: '发送失败', bg: '#d9534f' },
-	'4': { label: '草稿', bg: '#f0ad4e' }
+var TAG_INFO = {
+	'1': { label: '未读', tone: 'info' },
+	'0': { label: '已读', tone: 'muted' },
+	'2': { label: '已发送', tone: 'violet' },
+	'3': { label: '发送失败', tone: 'err' },
+	'4': { label: '草稿', tone: 'warn' }
 };
 
-function copyText(text) {
-	if (navigator.clipboard && navigator.clipboard.writeText) {
-		navigator.clipboard.writeText(text).then(function() {
-			ui.addNotification(null, E('p', {}, '已复制验证码：' + text), 'info');
-		}).catch(function() {
-			ui.addNotification(null, E('p', {}, '验证码：' + text), 'info');
-		});
-	} else {
-		var ta = document.createElement('textarea');
-		ta.value = text;
-		document.body.appendChild(ta);
-		ta.select();
-		try { document.execCommand('copy'); } catch (e) {}
-		document.body.removeChild(ta);
-		ui.addNotification(null, E('p', {}, '已复制验证码：' + text), 'info');
+var STORE_LABEL = { nv: '机身', sim: 'SIM' };
+
+var QUICK = [
+	{ label: '查话费（移动）', number: '10086', text: 'CXHF' },
+	{ label: '查流量（移动）', number: '10086', text: 'CXLL' },
+	{ label: '查流量（联通）', number: '10010', text: 'CXLL' }
+];
+
+/* Build highlighted text nodes without ever using innerHTML */
+function highlight(text, query) {
+	text = String(text || '');
+	if (!query)
+		return [text];
+	var out = [];
+	var lower = text.toLowerCase();
+	var q = query.toLowerCase();
+	var pos = 0;
+	var idx;
+	while ((idx = lower.indexOf(q, pos)) !== -1) {
+		if (idx > pos)
+			out.push(text.substring(pos, idx));
+		out.push(el('mark', {}, text.substring(idx, idx + q.length)));
+		pos = idx + q.length;
 	}
+	if (pos < text.length)
+		out.push(text.substring(pos));
+	return out;
+}
+
+function avatarText(number) {
+	var n = String(number || '').replace(/^\+?86/, '');
+	if (!n)
+		return '?';
+	if (/^\d+$/.test(n))
+		return n.length > 2 ? n.slice(-2) : n;
+	return n.charAt(0).toUpperCase();
+}
+
+/* GSM-7 vs UCS-2 segment estimate */
+function smsSegments(text) {
+	var len = text.length;
+	if (!len)
+		return 0;
+	var unicode = /[^\x00-\x7f]/.test(text);
+	var single = unicode ? 70 : 160;
+	var multi = unicode ? 67 : 153;
+	return len <= single ? 1 : Math.ceil(len / multi);
 }
 
 return view.extend({
@@ -58,234 +76,330 @@ return view.extend({
 
 	_store: 'all',
 	_inboxOnly: true,
+	_query: '',
+	_res: null,
+	_loading: false,
 
 	load: function() {
-		return callSmsList(this._store, this._inboxOnly, 50);
+		return Promise.all([callSmsList(this._store, this._inboxOnly, LIMIT), mf.ensureStyle()]).then(function(r) { return r[0]; });
 	},
 
-	renderTable: function(data) {
-		var self = this;
+	/* ---------------- list ---------------- */
 
-		if (!data || !data.ok) {
-			return E('div', { 'class': 'alert-message warning' }, [
-				E('strong', {}, '读取短信失败：'),
-				E('span', {}, (data && data.error) || '无法连接 MF833U1，请确认棒子在线。')
+	renderMessage: function(m) {
+		var self = this;
+		var q = this._query;
+		var tag = TAG_INFO[String(m.tag)] || { label: mf.str(m.tag_label, String(m.tag)), tone: 'muted' };
+		var fwd = m.forwarded_targets || [];
+		var code = mf.str(m.extracted_code);
+		var isInbox = String(m.tag) === '0' || String(m.tag) === '1';
+
+		var otp = null;
+		if (code) {
+			var copyLbl = el('span', { 'class': 'mf-otp-copy' }, '点击复制');
+			otp = el('button', { 'type': 'button', 'class': 'mf-otp', 'title': '复制验证码' }, [
+				el('span', { 'style': 'display:flex;flex-direction:column;align-items:flex-start' }, [
+					el('span', { 'class': 'mf-otp-label' }, '验证码'),
+					el('span', { 'class': 'mf-otp-code' }, code)
+				]),
+				copyLbl
 			]);
+			otp.addEventListener('click', function() {
+				mf.copyText(code).then(function(ok) {
+					if (!ok) {
+						mf.notify('浏览器阻止了自动复制，验证码：' + code, 'warning');
+						return;
+					}
+					otp.classList.add('is-done');
+					copyLbl.textContent = '已复制 ✓';
+					window.setTimeout(function() {
+						otp.classList.remove('is-done');
+						copyLbl.textContent = '点击复制';
+					}, 1800);
+				});
+			});
 		}
 
-		var msgs = data.messages || [];
-		if (!msgs.length) {
-			return E('div', { 'class': 'alert-message notice' }, '当前筛选条件下没有短信。');
+		var fwdNode;
+		if (fwd.length) {
+			fwdNode = el('div', { 'class': 'mf-chips' }, [el('span', { 'class': 'mf-small mf-muted' }, '已转发 →')].concat(
+				fwd.map(function(name) { return mf.chip('✓ ' + name, 'ok'); })));
+		} else {
+			fwdNode = el('span', { 'class': 'mf-small mf-muted' }, isInbox ? '尚未转发' : '');
 		}
 
-		var rows = [
-			E('tr', { 'class': 'tr table-titles' }, [
-				E('th', { 'class': 'th', 'style': 'width:80px;' }, '状态'),
-				E('th', { 'class': 'th', 'style': 'width:130px;' }, '号码'),
-				E('th', { 'class': 'th', 'style': 'width:155px;' }, '时间'),
-				E('th', { 'class': 'th', 'style': 'width:60px;' }, '存储'),
-				E('th', { 'class': 'th' }, '内容 / 验证码'),
-				E('th', { 'class': 'th', 'style': 'width:120px;' }, '转发状态'),
-				E('th', { 'class': 'th right', 'style': 'width:80px;' }, '操作')
+		var delBtn = el('button', { 'type': 'button', 'class': 'mf-iconbtn mf-tone-err', 'title': '删除这条短信' }, '删除');
+		delBtn.addEventListener('click', function() { self.onDelete(m); });
+
+		return el('div', { 'class': 'mf-sms' + (String(m.tag) === '1' ? ' is-unread' : '') }, [
+			el('div', { 'class': 'mf-avatar' }, avatarText(m.number)),
+			el('div', { 'class': 'mf-sms-main' }, [
+				el('div', { 'class': 'mf-sms-head' }, [
+					el('span', { 'class': 'mf-sms-from' }, highlight(mf.str(m.number, '未知号码'), q)),
+					mf.pill(tag.label, tag.tone),
+					mf.pill(STORE_LABEL[m.store] || mf.str(m.store).toUpperCase(), 'muted'),
+					el('span', { 'class': 'mf-sms-date' }, mf.str(m.date, ''))
+				]),
+				el('div', { 'class': 'mf-sms-body' }, highlight(m.content, q)),
+				otp,
+				el('div', { 'class': 'mf-sms-foot' }, [fwdNode, delBtn])
 			])
-		];
-
-		msgs.forEach(function(m) {
-			var tinfo = TAG_STYLE[String(m.tag)] || { label: m.tag_label || String(m.tag), bg: '#6c757d' };
-			var badge = E('span', {
-				'style': 'display:inline-block;padding:2px 6px;border-radius:3px;font-size:11px;color:#fff;background:' + tinfo.bg
-			}, tinfo.label);
-
-			var contentNodes = [
-				E('div', { 'style': 'white-space:pre-wrap;word-break:break-word;' }, m.content || '')
-			];
-			if (m.extracted_code) {
-				contentNodes.push(E('div', { 'style': 'margin-top:4px;' }, [
-					E('span', {
-						'style': 'display:inline-block;padding:1px 6px;border-radius:3px;font-size:12px;font-weight:600;background:rgba(2,117,216,0.14);border:1px solid rgba(2,117,216,0.4);margin-right:6px;'
-					}, '验证码：' + m.extracted_code),
-					E('button', {
-						'class': 'cbi-button cbi-button-neutral',
-						'style': 'padding:1px 6px;font-size:11px;',
-						'click': function() { copyText(m.extracted_code); }
-					}, '复制')
-				]));
-			}
-
-			var fwd = m.forwarded_targets || [];
-			var fwdNode = fwd.length
-				? E('div', {}, fwd.map(function(name) {
-					return E('span', {
-						'style': 'display:inline-block;margin:0 4px 3px 0;padding:1px 6px;border-radius:3px;font-size:11px;background:rgba(46,158,91,0.16);border:1px solid rgba(46,158,91,0.45);'
-					}, name);
-				}))
-				: E('span', { 'style': 'opacity:0.6;font-size:12px;' }, '-');
-
-			rows.push(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td' }, badge),
-				E('td', { 'class': 'td', 'style': 'font-family:monospace;' }, m.number || '-'),
-				E('td', { 'class': 'td', 'style': 'font-size:12px;white-space:nowrap;' }, m.date || '-'),
-				E('td', { 'class': 'td' }, (m.store || '').toUpperCase()),
-				E('td', { 'class': 'td' }, contentNodes),
-				E('td', { 'class': 'td' }, fwdNode),
-				E('td', { 'class': 'td right' }, [
-					E('button', {
-						'class': 'cbi-button cbi-button-negative',
-						'style': 'padding:2px 8px;font-size:12px;',
-						'click': ui.createHandlerFn(self, 'onDeleteSms', m)
-					}, '删除')
-				])
-			]));
-		});
-
-		return E('table', { 'class': 'table cbi-section-table' }, rows);
+		]);
 	},
 
-	reloadList: function() {
+	renderList: function() {
+		var res = this._res;
+		if (!res || !res.ok) {
+			return mf.banner('err', '读取短信失败', mf.errText(res, '无法连接 MF833U1，请确认棒子在线。'));
+		}
+		var all = res.messages || [];
+		var q = (this._query || '').toLowerCase();
+		var shown = q ? all.filter(function(m) {
+			return String(m.number || '').toLowerCase().indexOf(q) !== -1 ||
+				String(m.content || '').toLowerCase().indexOf(q) !== -1 ||
+				String(m.extracted_code || '').indexOf(q) !== -1;
+		}) : all;
+
+		if (!all.length)
+			return mf.empty('📭', '没有短信', this._inboxOnly ? '收件箱是空的。可关闭「仅收件箱」查看已发送和草稿。' : '当前存储位置没有任何短信。');
+		if (!shown.length)
+			return mf.empty('🔍', '没有匹配的短信', '没有号码或内容包含「' + this._query + '」的短信。');
+
 		var self = this;
-		return callSmsList(this._store, this._inboxOnly, 50).then(function(res) {
-			if (self._listContainer)
-				dom.content(self._listContainer, self.renderTable(res));
+		return el('div', { 'class': 'mf-sms-list' }, shown.map(function(m) { return self.renderMessage(m); }));
+	},
+
+	renderStats: function() {
+		var res = this._res;
+		if (!res || !res.ok)
+			return null;
+		var all = res.messages || [];
+		var unread = all.filter(function(m) { return String(m.tag) === '1'; }).length;
+		var codes = all.filter(function(m) { return !!m.extracted_code; }).length;
+		return [
+			mf.pill('共 ' + all.length + ' 条', 'muted'),
+			unread ? mf.pill('未读 ' + unread, 'info') : null,
+			codes ? mf.pill('验证码 ' + codes, 'violet') : null
+		];
+	},
+
+	paintList: function() {
+		dom.content(this._listEl, this.renderList());
+		dom.content(this._statsEl, this.renderStats());
+	},
+
+	reload: function(silent) {
+		var self = this;
+		if (silent && this._loading)
+			return Promise.resolve();
+		var token = this._seq = (this._seq || 0) + 1;
+		this._loading = true;
+		if (!silent)
+			this._listEl.style.opacity = '.55';
+		return callSmsList(this._store, this._inboxOnly, LIMIT).then(function(res) {
+			if (token !== self._seq)
+				return; /* a newer request (filter change) superseded this one */
+			self._loading = false;
+			self._listEl.style.opacity = '';
+			if (silent && (!res || !res.ok) && self._res && self._res.ok)
+				return; /* keep last good list on transient poll failure */
+			self._res = res;
+			self.paintList();
 		});
 	},
 
-	onSendSms: function() {
+	/* ---------------- actions ---------------- */
+
+	onDelete: function(m) {
+		var self = this;
+		return mf.confirm({
+			title: '删除短信',
+			body: '确定删除来自 ' + mf.str(m.number, '未知号码') + ' 的这条短信？删除后无法恢复。',
+			quote: m.content || '',
+			ok: '删除',
+			danger: true
+		}).then(function(yes) {
+			if (!yes)
+				return;
+			return callSmsDelete(String(m.id)).then(function(res) {
+				if (res && res.ok)
+					mf.notify('短信已删除');
+				else
+					mf.notify('删除失败：' + mf.errText(res), 'danger');
+				return self.reload();
+			});
+		});
+	},
+
+	onSend: function() {
 		var self = this;
 		var num = (this._numInput.value || '').trim();
 		var txt = (this._textInput.value || '').trim();
-		if (!num || !txt) {
-			ui.addNotification(null, E('p', {}, '请输入收件人号码和短信内容。'), 'warning');
-			return;
+		if (!/^\+?[0-9]{3,20}$/.test(num)) {
+			mf.notify('请输入有效的收件人号码（3~20 位数字，可带 +）', 'warning');
+			this._numInput.focus();
+			return Promise.resolve();
+		}
+		if (!txt) {
+			mf.notify('短信内容不能为空', 'warning');
+			this._textInput.focus();
+			return Promise.resolve();
 		}
 		return callSmsSend(num, txt).then(function(res) {
 			if (res && res.ok) {
-				ui.addNotification(null, E('p', {}, '短信已提交发送至 ' + num + '。'), 'info');
+				mf.notify('短信已提交发送至 ' + num);
 				self._textInput.value = '';
-				if (self._charCount) self._charCount.textContent = '0 字';
-				return self.reloadList();
-			} else {
-				ui.addNotification(null, E('p', {}, '发送失败：' + ((res && (res.error || JSON.stringify(res.result))) || '未知错误')), 'danger');
+				self.updateCounter();
+				return self.reload();
 			}
+			mf.notify('发送失败：' + mf.errText(res), 'danger');
 		});
 	},
 
-	onDeleteSms: function(msg) {
-		var self = this;
-		ui.showModal('确认删除短信', [
-			E('p', {}, '确定要删除来自 ' + (msg.number || '未知号码') + '（ID: ' + msg.id + '）的这条短信吗？'),
-			E('blockquote', { 'style': 'margin:8px 0;padding:8px 12px;border-left:3px solid #d9534f;background:rgba(0,0,0,0.04);' }, msg.content || ''),
-			E('div', { 'class': 'right' }, [
-				E('button', {
-					'class': 'cbi-button cbi-button-neutral',
-					'style': 'margin-right:8px;',
-					'click': ui.hideModal
-				}, '取消'),
-				E('button', {
-					'class': 'cbi-button cbi-button-negative',
-					'click': ui.createHandlerFn(self, function() {
-						ui.hideModal();
-						return callSmsDelete(msg.id).then(function(res) {
-							if (res && res.ok) {
-								ui.addNotification(null, E('p', {}, '已删除短信 ID: ' + msg.id), 'info');
-							} else {
-								ui.addNotification(null, E('p', {}, '删除失败：' + ((res && res.error) || '未知错误')), 'danger');
-							}
-							return self.reloadList();
-						});
-					})
-				}, '确认删除')
-			])
-		]);
+	updateCounter: function() {
+		var t = this._textInput.value || '';
+		var segs = smsSegments(t);
+		this._counter.textContent = t.length + ' 字' + (segs ? ' · ' + segs + ' 条短信' : '');
+		this._counter.classList.toggle('is-warn', segs > 1);
 	},
 
-	render: function(initialData) {
+	toggleComposer: function(force) {
+		var open = (force !== undefined) ? force : this._composer.hasAttribute('hidden');
+		if (open) {
+			this._composer.removeAttribute('hidden');
+			this._composeBtn.textContent = '收起';
+			this._numInput.focus();
+		} else {
+			this._composer.setAttribute('hidden', '');
+			this._composeBtn.textContent = '✎ 写短信';
+		}
+	},
+
+	/* ---------------- render ---------------- */
+
+	buildComposer: function() {
 		var self = this;
-
-		this._numInput = E('input', {
-			'type': 'text',
-			'class': 'cbi-input-text',
-			'placeholder': '例如 10086 或手机号',
-			'style': 'width:260px;max-width:100%;'
+		this._numInput = el('input', {
+			'type': 'tel',
+			'class': 'cbi-input-text mf-input',
+			'placeholder': '收件人号码，例如 10086',
+			'autocomplete': 'off'
 		});
-
-		this._charCount = E('span', { 'style': 'font-size:12px;opacity:0.7;margin-left:8px;' }, '0 字');
-
-		this._textInput = E('textarea', {
-			'class': 'cbi-input-textarea',
+		this._textInput = el('textarea', {
+			'class': 'cbi-input-textarea mf-textarea',
 			'rows': '3',
-			'placeholder': '输入短信内容（支持中文 Unicode，例如查流量发送 CXLL 到 10086）',
-			'style': 'width:100%;max-width:640px;',
-			'input': function(ev) {
-				self._charCount.textContent = (ev.target.value || '').length + ' 字';
+			'placeholder': '输入短信内容（支持中文）'
+		});
+		this._counter = el('span', { 'class': 'mf-counter' }, '0 字');
+		this._textInput.addEventListener('input', function() { self.updateCounter(); });
+		this._textInput.addEventListener('keydown', function(ev) {
+			if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
+				ev.preventDefault();
+				self._sendBtn.click();
 			}
 		});
 
-		var storeSelect = E('select', {
-			'class': 'cbi-input-select',
-			'style': 'width:auto;',
-			'change': function(ev) {
-				self._store = ev.target.value;
-				self.reloadList();
-			}
-		}, [
-			E('option', { 'value': 'all', 'selected': true }, '全部存储 (NV + SIM)'),
-			E('option', { 'value': 'nv' }, '仅机身 (NV)'),
-			E('option', { 'value': 'sim' }, '仅 SIM 卡')
-		]);
+		this._sendBtn = mf.btn('发送', { kind: 'apply', click: function() { return self.onSend(); } });
 
-		var inboxCheck = E('input', {
-			'type': 'checkbox',
-			'checked': this._inboxOnly ? 'checked' : null,
-			'change': function(ev) {
-				self._inboxOnly = !!ev.target.checked;
-				self.reloadList();
-			}
-		});
+		var quick = el('div', { 'class': 'mf-chips' }, [el('span', { 'class': 'mf-small mf-muted' }, '常用：')].concat(QUICK.map(function(qk) {
+			var b = el('button', { 'type': 'button', 'class': 'mf-iconbtn' }, qk.label);
+			b.addEventListener('click', function() {
+				self._numInput.value = qk.number;
+				self._textInput.value = qk.text;
+				self.updateCounter();
+				self._textInput.focus();
+			});
+			return b;
+		})));
 
-		this._listContainer = E('div', {}, this.renderTable(initialData));
-
-		return E('div', { 'class': 'cbi-map' }, [
-			E('h2', {}, 'MF833U1 短信收发'),
-			E('div', { 'class': 'cbi-map-descr' }, '直接通过 ZTE MF833U1 4G 棒子查看收件箱/发件箱、复制验证码、删除短信或发送新短信。'),
-
-			E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, '发送短信'),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, '收件人号码'),
-					E('div', { 'class': 'cbi-value-field' }, [this._numInput])
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, '短信内容'),
-					E('div', { 'class': 'cbi-value-field' }, [
-						this._textInput,
-						E('div', { 'style': 'margin-top:6px;display:flex;align-items:center;' }, [
-							E('button', {
-								'class': 'cbi-button cbi-button-apply',
-								'click': ui.createHandlerFn(this, 'onSendSms')
-							}, '发送短信'),
-							this._charCount
-						])
-					])
-				])
-			]),
-
-			E('div', { 'class': 'cbi-section' }, [
-				E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;' }, [
-					E('h3', { 'style': 'margin:0;' }, '短信列表'),
-					E('div', { 'style': 'display:flex;align-items:center;gap:12px;flex-wrap:wrap;' }, [
-						storeSelect,
-						E('label', { 'style': 'display:inline-flex;align-items:center;gap:4px;cursor:pointer;' }, [
-							inboxCheck,
-							E('span', {}, '仅显示收件箱')
-						]),
-						E('button', {
-							'class': 'cbi-button cbi-button-action',
-							'click': ui.createHandlerFn(this, 'reloadList')
-						}, '刷新列表')
-					])
-				]),
-				this._listContainer
+		this._composer = mf.card('写短信', {
+			icon: '✎',
+			large: true,
+			cls: 'mf-composer'
+		}, el('div', { 'class': 'mf-stack', 'style': 'gap:10px' }, [
+			el('div', { 'class': 'mf-field', 'style': 'max-width:320px' }, [el('label', {}, '收件人'), this._numInput]),
+			el('div', { 'class': 'mf-field' }, [el('label', {}, '内容'), this._textInput]),
+			quick,
+			el('div', { 'class': 'mf-row-between' }, [
+				el('span', { 'class': 'mf-row' }, [this._counter, el('span', { 'class': 'mf-small mf-muted' }, 'Ctrl/⌘ + Enter 发送')]),
+				this._sendBtn
 			])
+		]));
+		this._composer.setAttribute('hidden', '');
+		return this._composer;
+	},
+
+	render: function(initial) {
+		var self = this;
+		this._res = initial;
+
+		var search = el('input', {
+			'type': 'search',
+			'class': 'cbi-input-text mf-input',
+			'placeholder': '搜索号码 / 内容 / 验证码',
+			'autocomplete': 'off'
+		});
+		var timer = null;
+		search.addEventListener('input', function() {
+			window.clearTimeout(timer);
+			timer = window.setTimeout(function() {
+				self._query = (search.value || '').trim();
+				self.paintList();
+			}, 120);
+		});
+
+		var storeSeg = mf.seg([
+			{ value: 'all', label: '全部' },
+			{ value: 'nv', label: '机身 NV' },
+			{ value: 'sim', label: 'SIM' }
+		], this._store, function(v) {
+			self._store = v;
+			return self.reload();
+		});
+
+		var inboxToggle = mf.toggle(this._inboxOnly, function(on) {
+			self._inboxOnly = !!on;
+			return self.reload();
+		}, '仅收件箱');
+
+		this._composeBtn = el('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-apply mf-btn' }, '✎ 写短信');
+		this._composeBtn.addEventListener('click', function() { self.toggleComposer(); });
+
+		var refreshBtn = mf.btn('刷新', { kind: 'action', click: function() { return self.reload(); } });
+
+		this._statsEl = el('div', { 'class': 'mf-row' });
+		this._listEl = el('div', { 'style': 'transition:opacity .15s' });
+
+		var rootEl = mf.root('mf-sms-page', [
+			el('div', { 'class': 'mf-hero' }, [
+				el('div', { 'class': 'mf-hero-main' }, [
+					el('h2', { 'class': 'mf-hero-title' }, ['短信收发']),
+					el('div', { 'class': 'mf-hero-sub' }, [
+						el('span', { 'class': 'mf-muted' }, '直接读取 MF833U1 收件箱，验证码一键复制；每 20 秒自动刷新。'),
+						this._statsEl
+					])
+				]),
+				el('div', { 'class': 'mf-hero-actions' }, [this._composeBtn])
+			]),
+			this.buildComposer(),
+			el('div', { 'class': 'mf-toolbar' }, [
+				el('div', { 'class': 'mf-search' }, [el('span', { 'class': 'mf-search-ico' }, '⌕'), search]),
+				storeSeg,
+				inboxToggle,
+				el('span', { 'class': 'mf-spacer' }),
+				refreshBtn
+			]),
+			this._listEl
 		]);
+
+		this.paintList();
+
+		poll.add(L.bind(function() {
+			if (document.body.classList.contains('modal-overlay-active'))
+				return Promise.resolve();
+			return this.reload(true);
+		}, this), 20);
+
+		return rootEl;
 	}
 });

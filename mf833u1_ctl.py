@@ -85,7 +85,7 @@ def str_to_bool(val, default=False):
 
 def parse_uci_file(path):
     """Lightweight parser for OpenWrt /etc/config/mf833u1-sms (no uci binary needed)."""
-    cfg = {"global": {}, "targets": []}
+    cfg = {"global": {}, "targets": [], "esim": {}}
     if not path or not os.path.exists(path):
         return cfg
 
@@ -104,6 +104,8 @@ def parse_uci_file(path):
                 sec_name = m.group(2) or ""
                 if cur_type == "global":
                     cur_obj = cfg["global"]
+                elif cur_type == "esim":
+                    cur_obj = cfg["esim"]
                 elif cur_type == "target":
                     cur_obj = {"name": sec_name or f"target_{len(cfg['targets']) + 1}"}
                     cfg["targets"].append(cur_obj)
@@ -204,6 +206,26 @@ class MF833U1Client:
 
     def modd_ttl(self):
         return self.modd_get("/api/ttl")
+
+    def set_ttl(self, val):
+        return self.modd_get(f"/api/ttl?val={int(val)}", timeout=5)
+
+    def set_cdrom(self, step2):
+        return self.modd_get(f"/api/cdrom?step2={urllib.parse.quote(str(step2))}", timeout=5)
+
+    def set_usbname(self, name):
+        return self.modd_get(f"/api/usbname?name={urllib.parse.quote(str(name))}", timeout=5)
+
+    def modem_reboot(self):
+        return self.modd_get("/api/reboot", timeout=4)
+
+    def set_roam(self, enable):
+        opt = "on" if str_to_bool(enable, default=False) else "off"
+        return self.post({
+            "goformId": "SET_CONNECTION_MODE",
+            "ConnectionMode": "auto_dial",
+            "roam_setting_option": opt,
+        })
 
     @staticmethod
     def decode_ucs2(hex_str):

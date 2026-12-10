@@ -36,9 +36,12 @@ define Package/luci-app-mf833u1-sms/install
 	$(INSTALL_BIN) ./root/usr/libexec/rpcd/luci.mf833u1-sms $(1)/usr/libexec/rpcd/luci.mf833u1-sms
 	$(INSTALL_DATA) ./root/usr/share/luci/menu.d/luci-app-mf833u1-sms.json $(1)/usr/share/luci/menu.d/luci-app-mf833u1-sms.json
 	$(INSTALL_DATA) ./root/usr/share/rpcd/acl.d/luci-app-mf833u1-sms.json $(1)/usr/share/rpcd/acl.d/luci-app-mf833u1-sms.json
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/mf833u1-sms/common.js $(1)/www/luci-static/resources/view/mf833u1-sms/common.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/mf833u1-sms/style.css $(1)/www/luci-static/resources/view/mf833u1-sms/style.css
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/mf833u1-sms/overview.js $(1)/www/luci-static/resources/view/mf833u1-sms/overview.js
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/mf833u1-sms/settings.js $(1)/www/luci-static/resources/view/mf833u1-sms/settings.js
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/mf833u1-sms/sms.js $(1)/www/luci-static/resources/view/mf833u1-sms/sms.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/mf833u1-sms/esim.js $(1)/www/luci-static/resources/view/mf833u1-sms/esim.js
 endef
 
 define Package/luci-app-mf833u1-sms/postinst

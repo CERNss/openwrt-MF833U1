@@ -40,7 +40,7 @@ if [ -n "$CORE_IPK" ] && [ -f "$CORE_IPK" ] && command -v opkg >/dev/null 2>&1; 
 else
 	echo "Installing directly from package/mf833u1-sms/files..."
 	CORE_SRC="$REPO_DIR/package/mf833u1-sms/files"
-	mkdir -p /etc/config /etc/init.d /etc/hotplug.d/net /etc/mf833u1-sms /usr/bin /usr/libexec/mf833u1-sms
+	mkdir -p /etc/config /etc/init.d /etc/hotplug.d/net /etc/hotplug.d/usb /etc/mf833u1-sms /usr/bin /usr/libexec/mf833u1-sms
 	if [ ! -f /etc/config/mf833u1-sms ]; then
 		cp "$CORE_SRC/etc/config/mf833u1-sms" /etc/config/mf833u1-sms
 		chmod 600 /etc/config/mf833u1-sms
@@ -49,11 +49,13 @@ else
 	fi
 	cp "$CORE_SRC/etc/init.d/mf833u1-sms" /etc/init.d/mf833u1-sms
 	cp "$CORE_SRC/etc/hotplug.d/net/99-mf833u1-sms" /etc/hotplug.d/net/99-mf833u1-sms
+	cp "$CORE_SRC/etc/hotplug.d/usb/99-mf833u1-serial" /etc/hotplug.d/usb/99-mf833u1-serial
 	cp "$CORE_SRC/usr/bin/mf833u1-sms" /usr/bin/mf833u1-sms
 	cp "$REPO_DIR/mf833u1_ctl.py" /usr/libexec/mf833u1-sms/mf833u1_ctl.py
 	chmod 755 \
 		/etc/init.d/mf833u1-sms \
 		/etc/hotplug.d/net/99-mf833u1-sms \
+		/etc/hotplug.d/usb/99-mf833u1-serial \
 		/usr/bin/mf833u1-sms \
 		/usr/libexec/mf833u1-sms/mf833u1_ctl.py
 	/etc/init.d/mf833u1-sms enable
@@ -72,6 +74,7 @@ if [ "$INSTALL_LUCI" -eq 1 ]; then
 			cp "$LUCI_SRC/root/usr/share/luci/menu.d/luci-app-mf833u1-sms.json" /usr/share/luci/menu.d/luci-app-mf833u1-sms.json
 			cp "$LUCI_SRC/root/usr/share/rpcd/acl.d/luci-app-mf833u1-sms.json" /usr/share/rpcd/acl.d/luci-app-mf833u1-sms.json
 			cp "$LUCI_SRC/htdocs/luci-static/resources/view/mf833u1-sms/"*.js /www/luci-static/resources/view/mf833u1-sms/
+			cp "$LUCI_SRC/htdocs/luci-static/resources/view/mf833u1-sms/"*.css /www/luci-static/resources/view/mf833u1-sms/
 			chmod 755 /usr/libexec/rpcd/luci.mf833u1-sms
 			sh "$LUCI_SRC/root/etc/uci-defaults/40_luci-mf833u1-sms"
 			/etc/init.d/rpcd reload 2>/dev/null || /etc/init.d/rpcd restart 2>/dev/null || true

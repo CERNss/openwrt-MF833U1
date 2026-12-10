@@ -2,44 +2,12 @@
 'require view';
 'require form';
 'require uci';
-'require rpc';
-'require ui';
+'require view.mf833u1-sms.common as mf';
 
-var callTestPush = rpc.declare({
-	object: 'luci.mf833u1-sms',
-	method: 'test_push',
-	params: ['target'],
-	expect: {}
-});
+var el = mf.el;
 
-var callServiceAction = rpc.declare({
-	object: 'luci.mf833u1-sms',
-	method: 'service_action',
-	params: ['action'],
-	expect: {}
-});
-
-function showTestResults(title, res) {
-	if (!res || !res.results || !res.results.length) {
-		ui.addNotification(null, E('p', {}, (res && res.error) || '推送测试失败，请确认配置已“保存并应用”。'), 'danger');
-		return;
-	}
-	var items = res.results.map(function(r) {
-		return E('li', { 'style': 'margin:4px 0;' }, [
-			E('strong', { 'style': 'color:' + (r.ok ? '#2e9e5b' : '#d9534f') }, r.ok ? '[成功] ' : '[失败] '),
-			E('span', {}, r.name + ' (' + r.type + ')' + (r.error ? '：' + r.error : ''))
-		]);
-	});
-	ui.showModal(title, [
-		E('ul', { 'style': 'padding-left:18px;' }, items),
-		E('div', { 'class': 'right' }, [
-			E('button', {
-				'class': 'cbi-button cbi-button-action',
-				'click': ui.hideModal
-			}, '关闭')
-		])
-	]);
-}
+var callTestPush = mf.declare('test_push', ['target'], 60);
+var callServiceAction = mf.declare('service_action', ['action'], 30);
 
 var TYPE_LABELS = {
 	feishu: '飞书机器人',
@@ -49,113 +17,156 @@ var TYPE_LABELS = {
 	generic: '通用 Webhook'
 };
 
+function targetSummary(section_id) {
+	var t = uci.get('mf833u1-sms', section_id, 'type') || 'generic';
+	var summary;
+	if (t === 'telegram') {
+		var chat = uci.get('mf833u1-sms', section_id, 'chat_id') || '';
+		var base = uci.get('mf833u1-sms', section_id, 'api_base') || 'https://api.telegram.org';
+		summary = chat ? ('Chat ' + chat + ' @ ' + base) : (uci.get('mf833u1-sms', section_id, 'url') || '');
+	} else if (t === 'bark') {
+		var srv = uci.get('mf833u1-sms', section_id, 'server') || 'https://api.day.app';
+		var key = uci.get('mf833u1-sms', section_id, 'key') || '';
+		summary = key ? (srv + '/' + key.slice(0, 6) + '***') : (uci.get('mf833u1-sms', section_id, 'url') || '');
+	} else {
+		var url = uci.get('mf833u1-sms', section_id, 'url') || '';
+		summary = url.length > 48 ? url.slice(0, 48) + '…' : url;
+	}
+	return summary;
+}
+
 return view.extend({
 	load: function() {
-		return uci.load('mf833u1-sms');
+		return Promise.all([uci.load('mf833u1-sms'), mf.ensureStyle()]);
+	},
+
+	renderHeader: function() {
+		var targets = uci.sections('mf833u1-sms', 'target') || [];
+		var enabled = targets.filter(function(s) { return s.enabled === '1'; });
+		var svcOn = uci.get('mf833u1-sms', 'main', 'enabled') === '1';
+
+		return el('div', { 'class': 'mf-hero' }, [
+			el('div', { 'class': 'mf-hero-main' }, [
+				el('h2', { 'class': 'mf-hero-title' }, [
+					'短信转发设置',
+					mf.pill(svcOn ? '转发已启用' : '转发未启用', svcOn ? 'ok' : 'muted')
+				]),
+				el('div', { 'class': 'mf-hero-sub' }, [
+					el('span', { 'class': 'mf-muted' }, '支持同时推送到多个通道，各通道独立重试互不阻塞。修改后先「保存并应用」，再测试推送。')
+				]),
+				el('div', { 'class': 'mf-chips', 'style': 'margin-top:4px' }, enabled.length
+					? [el('span', { 'class': 'mf-small mf-muted' }, '已启用 ' + enabled.length + ' / ' + targets.length + '：')].concat(enabled.map(function(s) {
+						return el('span', { 'class': 'mf-row', 'style': 'gap:4px' }, [mf.typeBadge(s.type || 'generic'), el('span', { 'class': 'mf-small' }, s['.name'])]);
+					}))
+					: [el('span', { 'class': 'mf-small mf-tone-warn' }, targets.length ? '所有通道均未启用' : '尚未添加推送通道，请在下方「推送通道」中添加')])
+			]),
+			el('div', { 'class': 'mf-hero-actions' }, [
+				mf.btn('测试所有已启用通道', {
+					kind: 'positive',
+					click: function() {
+						return callTestPush('').then(function(res) {
+							mf.showPushResults('全通道推送测试结果', res);
+						});
+					}
+				}),
+				mf.btn('重启转发服务', {
+					kind: 'action',
+					click: function() {
+						return callServiceAction('restart').then(function(res) {
+							if (res && res.ok)
+								mf.notify('mf833u1-sms 服务已重启');
+							else
+								mf.notify('重启失败：' + mf.errText(res), 'danger');
+						});
+					}
+				})
+			])
+		]);
 	},
 
 	render: function() {
+		var self = this;
 		var m, s, o;
 
-		m = new form.Map(
-			'mf833u1-sms',
-			'MF833U1 短信转发设置',
-			'支持同时启用多个推送通道（飞书 / Telegram / Bark / 钉钉 / 通用 Webhook），各通道独立重试互不阻塞。修改参数后请先点击右下角“保存并应用”，再点击“测试推送”。'
-		);
+		m = new form.Map('mf833u1-sms', '', '');
 
-		// --- 1. Global Settings ---
+		/* ---------- 1. Global settings (tabbed) ---------- */
 		s = m.section(form.NamedSection, 'main', 'global', '全局设置');
 		s.anonymous = false;
 		s.addremove = false;
 
-		o = s.option(form.Flag, 'enabled', '启用短信转发服务');
+		s.tab('basic', '基础设置');
+		s.tab('advanced', '过滤与存储');
+
+		/* basic */
+		o = s.taboption('basic', form.Flag, 'enabled', '启用短信转发服务');
 		o.rmempty = false;
 		o.default = '0';
 
-		o = s.option(form.Value, 'host', 'MF833U1 管理 IP');
+		o = s.taboption('basic', form.Value, 'host', 'MF833U1 管理 IP');
 		o.datatype = 'host';
 		o.default = '192.168.0.1';
 		o.rmempty = false;
 		o.description = '出厂默认 192.168.0.1（请求棒子时已内置绕过代理直连）。';
 
-		o = s.option(form.Value, 'device_name', '设备标签');
+		o = s.taboption('basic', form.Value, 'device_name', '设备标签');
 		o.default = 'MF833U1';
 		o.placeholder = 'MF833U1';
-		o.description = '显示在通知标题前缀中，方便多卡/多棒子区分。';
+		o.description = '显示在通知标题前缀中，方便多卡 / 多棒子区分。';
 
-		o = s.option(form.ListValue, 'store', '读取存储位置');
+		o = s.taboption('basic', form.Value, 'interval', '轮询间隔（秒）');
+		o.datatype = 'range(2,3600)';
+		o.default = '10';
+		o.placeholder = '10';
+
+		o = s.taboption('basic', form.Flag, 'extract_code', '自动提取 4~8 位验证码');
+		o.rmempty = false;
+		o.default = '1';
+		o.description = '在通知标题中高亮验证码，并配合 Bark 自动复制到剪贴板。';
+
+		o = s.taboption('basic', form.Flag, 'include_meta', '通知正文附带元信息');
+		o.rmempty = false;
+		o.default = '1';
+		o.description = '附带发件人、接收时间、存储位置等信息。';
+
+		/* advanced: filter & storage */
+		o = s.taboption('advanced', form.ListValue, 'store', '读取存储位置');
 		o.value('all', '全部（机身 NV + SIM 卡）');
 		o.value('nv', '仅机身存储 (NV)');
 		o.value('sim', '仅 SIM 卡');
 		o.default = 'all';
 
-		o = s.option(form.Flag, 'inbox_only', '仅转发收件箱短信');
+		o = s.taboption('advanced', form.Flag, 'inbox_only', '仅转发收件箱短信');
 		o.rmempty = false;
 		o.default = '1';
 		o.description = '过滤发件箱、发送失败记录与草稿（仅转发 tag 0/1）。';
 
-		o = s.option(form.Value, 'interval', '轮询间隔（秒）');
-		o.datatype = 'range(2,3600)';
-		o.default = '10';
-		o.placeholder = '10';
-
-		o = s.option(form.Value, 'timeout', 'HTTP 请求超时（秒）');
-		o.datatype = 'range(2,60)';
-		o.default = '8';
-		o.placeholder = '8';
-
-		o = s.option(form.Flag, 'skip_existing', '首次启动跳过历史旧短信');
+		o = s.taboption('advanced', form.Flag, 'skip_existing', '首次启动跳过历史旧短信');
 		o.rmempty = false;
 		o.default = '1';
 		o.description = '仅在去重状态文件不存在时生效；后续 R2S 重启仍会自动补推停机期间的新短信。';
 
-		o = s.option(form.Flag, 'auto_delete', '推送成功后自动删除短信');
+		o = s.taboption('advanced', form.Flag, 'auto_delete', '推送成功后自动删除短信');
 		o.rmempty = false;
 		o.default = '0';
-		o.description = '仅当所有已启用通道全部发送成功后，才从棒子删除该条短信（防 SIM/机身爆仓）。';
+		o.description = '仅当所有已启用通道全部发送成功后，才从棒子删除该条短信（防 SIM / 机身爆仓）。';
 
-		o = s.option(form.Flag, 'include_meta', '通知正文附带元信息');
-		o.rmempty = false;
-		o.default = '1';
-		o.description = '附带发件人、接收时间、存储位置等信息。';
+		o = s.taboption('advanced', form.Value, 'timeout', 'HTTP 请求超时（秒）');
+		o.datatype = 'range(2,60)';
+		o.default = '8';
+		o.placeholder = '8';
 
-		o = s.option(form.Flag, 'extract_code', '自动提取 4~8 位验证码');
-		o.rmempty = false;
-		o.default = '1';
-		o.description = '在通知标题中高亮验证码，并配合 Bark 自动复制到剪贴板。';
-
-		o = s.option(form.Value, 'state_file', '去重状态文件路径');
+		o = s.taboption('advanced', form.Value, 'state_file', '去重状态文件路径');
 		o.default = '/etc/mf833u1-sms/seen.json';
 		o.placeholder = '/etc/mf833u1-sms/seen.json';
 		o.description = '原子写入 JSON，仅在收到新短信时写盘，不损耗 R2S TF 卡。';
 
-		o = s.option(form.Button, '_test_all', '测试所有已启用通道');
-		o.inputtitle = '发送测试短信（全部已启用通道）';
-		o.inputstyle = 'positive';
-		o.onclick = function() {
-			return callTestPush('').then(function(res) {
-				showTestResults('全通道推送测试结果', res);
-			});
-		};
-
-		o = s.option(form.Button, '_restart_svc', '服务控制');
-		o.inputtitle = '立即重启转发服务';
-		o.inputstyle = 'action';
-		o.onclick = function() {
-			return callServiceAction('restart').then(function(res) {
-				if (res && res.ok) {
-					ui.addNotification(null, E('p', {}, 'mf833u1-sms 服务已重启。'), 'info');
-				} else {
-					ui.addNotification(null, E('p', {}, '重启失败：' + ((res && (res.error || res.stderr)) || '未知错误')), 'danger');
-				}
-			});
-		};
-
-		// --- 2. Push Targets Grid ---
-		s = m.section(form.GridSection, 'target', '推送通道列表');
+		/* ---------- 2. Push targets grid ---------- */
+		s = m.section(form.GridSection, 'target', '推送通道');
 		s.anonymous = false;
 		s.addremove = true;
 		s.nodescriptions = true;
+		s.addbtntitle = '添加通道';
 		s.modaltitle = function(section_id) {
 			return '编辑推送通道：' + section_id;
 		};
@@ -166,36 +177,25 @@ return view.extend({
 		o.editable = true;
 
 		o = s.option(form.ListValue, 'type', '平台类型');
-		o.value('feishu', '飞书机器人');
-		o.value('telegram', 'Telegram Bot');
-		o.value('bark', 'Bark (iOS)');
-		o.value('dingtalk', '钉钉机器人');
-		o.value('generic', '通用 Webhook');
+		o.value('feishu', TYPE_LABELS.feishu);
+		o.value('telegram', TYPE_LABELS.telegram);
+		o.value('bark', TYPE_LABELS.bark);
+		o.value('dingtalk', TYPE_LABELS.dingtalk);
+		o.value('generic', TYPE_LABELS.generic);
 		o.default = 'feishu';
 		o.rmempty = false;
+		/* Cells are wrapped in their own .mf-app so styling never leaks into the native form */
 		o.textvalue = function(section_id) {
-			var v = uci.get('mf833u1-sms', section_id, 'type') || 'generic';
-			return TYPE_LABELS[v] || v;
+			return el('span', { 'class': 'mf-app' }, mf.typeBadge(uci.get('mf833u1-sms', section_id, 'type') || 'generic'));
 		};
 
 		o = s.option(form.DummyValue, '_summary', '目标地址 / 摘要');
 		o.modalonly = false;
 		o.textvalue = function(section_id) {
-			var t = uci.get('mf833u1-sms', section_id, 'type') || 'generic';
-			var summary = '';
-			if (t === 'telegram') {
-				var chat = uci.get('mf833u1-sms', section_id, 'chat_id') || '';
-				var base = uci.get('mf833u1-sms', section_id, 'api_base') || 'https://api.telegram.org';
-				summary = chat ? ('Chat ' + chat + ' @ ' + base) : (uci.get('mf833u1-sms', section_id, 'url') || '未配置');
-			} else if (t === 'bark') {
-				var srv = uci.get('mf833u1-sms', section_id, 'server') || 'https://api.day.app';
-				var key = uci.get('mf833u1-sms', section_id, 'key') || '';
-				summary = key ? (srv + '/' + key.slice(0, 6) + '***') : (uci.get('mf833u1-sms', section_id, 'url') || '未配置');
-			} else {
-				var url = uci.get('mf833u1-sms', section_id, 'url') || '';
-				summary = url ? (url.length > 48 ? url.slice(0, 48) + '…' : url) : '未配置';
-			}
-			return summary;
+			var summary = targetSummary(section_id);
+			return el('span', { 'class': 'mf-app' }, summary
+				? el('span', { 'class': 'mf-summary-text' }, summary)
+				: el('span', { 'class': 'mf-small mf-tone-warn' }, '未配置'));
 		};
 
 		o = s.option(form.Button, '_test_one', '单通道测试');
@@ -204,12 +204,11 @@ return view.extend({
 		o.inputstyle = 'action';
 		o.onclick = function(_ev, section_id) {
 			return callTestPush(section_id).then(function(res) {
-				showTestResults('单通道测试：' + section_id, res);
+				mf.showPushResults('单通道测试结果', res);
 			});
 		};
 
-		// --- Modal-only detailed fields ---
-		// Shared Webhook URL (Feishu / DingTalk / Generic / optional Telegram or Bark full URL)
+		/* --- modal-only detailed fields --- */
 		o = s.option(form.Value, 'url', 'Webhook URL');
 		o.modalonly = true;
 		o.depends('type', 'feishu');
@@ -217,7 +216,6 @@ return view.extend({
 		o.depends('type', 'generic');
 		o.placeholder = 'https://...';
 
-		// Feishu / DingTalk secret
 		o = s.option(form.Value, 'secret', '加签密钥 (Secret)');
 		o.modalonly = true;
 		o.password = true;
@@ -225,7 +223,6 @@ return view.extend({
 		o.depends('type', 'dingtalk');
 		o.description = '可选。飞书勾选“签名校验”或钉钉勾选“加签” (SEC...) 时填写。';
 
-		// Telegram fields
 		o = s.option(form.Value, 'bot_token', 'Bot Token');
 		o.modalonly = true;
 		o.password = true;
@@ -244,7 +241,6 @@ return view.extend({
 		o.placeholder = 'https://api.telegram.org';
 		o.description = '可替换为自建 Cloudflare Worker 反代域名。';
 
-		// Bark fields
 		o = s.option(form.Value, 'server', 'Bark 服务器地址');
 		o.modalonly = true;
 		o.depends('type', 'bark');
@@ -281,19 +277,24 @@ return view.extend({
 		o.rmempty = false;
 		o.default = '1';
 
-		// Generic Webhook Bearer Token
 		o = s.option(form.Value, 'bearer_token', 'Bearer Token');
 		o.modalonly = true;
 		o.password = true;
 		o.depends('type', 'generic');
 		o.description = '可选。将以 Authorization: Bearer <token> 发送。';
 
-		// Shared Proxy
 		o = s.option(form.Value, 'proxy', '代理地址 (Proxy)');
 		o.modalonly = true;
 		o.placeholder = 'http://127.0.0.1:7890 或 socks5h://127.0.0.1:1080';
 		o.description = '可选。若 R2S 已开透明代理留空即可；SOCKS 代理自动走 curl。';
 
-		return m.render();
+		/* Only the header lives inside .mf-app; the native LuCI Map stays outside
+		 * so none of the dashboard CSS can affect form widgets. */
+		return m.render().then(function(mapEl) {
+			return el('div', {}, [
+				mf.root('mf-settings', [self.renderHeader()]),
+				mapEl
+			]);
+		});
 	}
 });

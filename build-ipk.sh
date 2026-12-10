@@ -106,6 +106,7 @@ build_ipk(
         "./etc/init.d",
         "./etc/hotplug.d",
         "./etc/hotplug.d/net",
+        "./etc/hotplug.d/usb",
         "./etc/mf833u1-sms",
         "./usr",
         "./usr/bin",
@@ -116,6 +117,7 @@ build_ipk(
         (os.path.join(core_files, "etc/config/mf833u1-sms"), "./etc/config/mf833u1-sms", 0o600),
         (os.path.join(core_files, "etc/init.d/mf833u1-sms"), "./etc/init.d/mf833u1-sms", 0o755),
         (os.path.join(core_files, "etc/hotplug.d/net/99-mf833u1-sms"), "./etc/hotplug.d/net/99-mf833u1-sms", 0o755),
+        (os.path.join(core_files, "etc/hotplug.d/usb/99-mf833u1-serial"), "./etc/hotplug.d/usb/99-mf833u1-serial", 0o755),
         (os.path.join(core_files, "usr/bin/mf833u1-sms"), "./usr/bin/mf833u1-sms", 0o755),
         (os.path.join(script_dir, "mf833u1_ctl.py"), "./usr/libexec/mf833u1-sms/mf833u1_ctl.py", 0o755),
     ],
@@ -167,9 +169,12 @@ build_ipk(
         (os.path.join(luci_root, "usr/libexec/rpcd/luci.mf833u1-sms"), "./usr/libexec/rpcd/luci.mf833u1-sms", 0o755),
         (os.path.join(luci_root, "usr/share/luci/menu.d/luci-app-mf833u1-sms.json"), "./usr/share/luci/menu.d/luci-app-mf833u1-sms.json", 0o644),
         (os.path.join(luci_root, "usr/share/rpcd/acl.d/luci-app-mf833u1-sms.json"), "./usr/share/rpcd/acl.d/luci-app-mf833u1-sms.json", 0o644),
+        (os.path.join(luci_htdocs, "luci-static/resources/view/mf833u1-sms/common.js"), "./www/luci-static/resources/view/mf833u1-sms/common.js", 0o644),
+        (os.path.join(luci_htdocs, "luci-static/resources/view/mf833u1-sms/style.css"), "./www/luci-static/resources/view/mf833u1-sms/style.css", 0o644),
         (os.path.join(luci_htdocs, "luci-static/resources/view/mf833u1-sms/overview.js"), "./www/luci-static/resources/view/mf833u1-sms/overview.js", 0o644),
         (os.path.join(luci_htdocs, "luci-static/resources/view/mf833u1-sms/settings.js"), "./www/luci-static/resources/view/mf833u1-sms/settings.js", 0o644),
         (os.path.join(luci_htdocs, "luci-static/resources/view/mf833u1-sms/sms.js"), "./www/luci-static/resources/view/mf833u1-sms/sms.js", 0o644),
+        (os.path.join(luci_htdocs, "luci-static/resources/view/mf833u1-sms/esim.js"), "./www/luci-static/resources/view/mf833u1-sms/esim.js", 0o644),
     ],
     postinst="""#!/bin/sh
 [ -n "${IPKG_INSTROOT}" ] && exit 0

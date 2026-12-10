@@ -13,8 +13,18 @@ EXTRA_HELP="	test_push    Send a synthetic test SMS to all enabled targets
 	poll_now     Wake the running daemon to poll immediately (SIGUSR1)
 	status_modem Query current MF833U1 RF/SIM/TTL status"
 
+bind_modem_serial() {
+	modprobe option 2>/dev/null || true
+	if [ -w /sys/bus/usb-serial/drivers/option1/new_id ]; then
+		echo "19d2 0536" > /sys/bus/usb-serial/drivers/option1/new_id 2>/dev/null || true
+	fi
+}
+
 start_service() {
 	local enabled state_file state_dir
+
+	# Always ensure ZTE MF833U1 (19d2:0536) AT serial ports are bound for eSIM / AT control
+	bind_modem_serial
 
 	config_load "mf833u1-sms"
 	config_get_bool enabled main enabled 0
