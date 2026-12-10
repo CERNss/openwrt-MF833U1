@@ -39,6 +39,10 @@
 ├── scripts/
 │   ├── install-r2s.sh                             # 现有 R2S 一键部署（兼容 opkg 与 25.12 apk）
 │   └── setup-r2s-wan.sh                           # 一键切换 4G WAN (--wan) / 纯短信网关 (--sms-only)
+├── modem-mod/
+│   ├── mf833_modd.c                               # 棒子机内 ARMv7 轻量助手源码 (:8088)
+│   └── mod.html                                   # 棒子机内独立暗色控制台源码
+├── MODEM_ROOT_GUIDE.md                            # MF833U1 零刷机 Root 解锁、机内魔改与 AT 指令手册
 └── R2S_GUIDE.md                                   # NanoPi R2S 完整保姆级接入、扩容与 eSIM 指南
 ```
 
@@ -138,4 +142,5 @@ logread -f -e mf833u1-sms               # 实时查看日志
 | **支持国内 4G 漫游的海外 SIM / eSIM** | ✅ | ✅ | 如香港 ClubSIM / 3HK、部分英美 4G 漫游保号卡 |
 | **仅走国内 2G 漫游回落的海外卡** | ❌ | ❌ | 国内版 MF833U1 无 2G GSM（如马来西亚 Hotlink 无法驻网） |
 
-完整部署步骤、**R2S SD 卡扩容至全容量（含 RK3328 引导区防踩坑）**、eSIM 写卡与四平台 Webhook 详细配置请查阅 **[`R2S_GUIDE.md`](R2S_GUIDE.md)**。
+- **棒子本体零刷机 Root 解锁、机内魔改与 AT 指令（锁频段 / eSIM APDU）手册**：请查阅 **[`MODEM_ROOT_GUIDE.md`](MODEM_ROOT_GUIDE.md)**。
+- **NanoPi R2S 部署、SD 卡全容量扩容（含 RK3328 引导区防踩坑）、eSIM 写卡与四平台 Webhook 指南**：请查阅 **[`R2S_GUIDE.md`](R2S_GUIDE.md)**。
