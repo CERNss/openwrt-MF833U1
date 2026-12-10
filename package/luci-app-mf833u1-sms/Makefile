@@ -42,6 +42,7 @@ define Package/luci-app-mf833u1-sms/install
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/mf833u1-sms/settings.js $(1)/www/luci-static/resources/view/mf833u1-sms/settings.js
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/mf833u1-sms/sms.js $(1)/www/luci-static/resources/view/mf833u1-sms/sms.js
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/mf833u1-sms/esim.js $(1)/www/luci-static/resources/view/mf833u1-sms/esim.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/mf833u1-sms/logs.js $(1)/www/luci-static/resources/view/mf833u1-sms/logs.js
 endef
 
 define Package/luci-app-mf833u1-sms/postinst

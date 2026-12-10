@@ -626,7 +626,7 @@ def handle_set_wwan_mode(params):
 
 def handle_get_logs(params):
     try:
-        lines = max(10, min(200, int(params.get("lines") or 80)))
+        lines = max(10, min(500, int(params.get("lines") or 80)))
     except Exception:
         lines = 80
     try:
@@ -637,9 +637,9 @@ def handle_get_logs(params):
             timeout=5,
         )
         all_lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
-        return {"ok": True, "logs": "\n".join(all_lines[-lines:])}
+        return {"ok": True, "total": len(all_lines), "logs": "\n".join(all_lines[-lines:])}
     except Exception as e:
-        return {"ok": False, "logs": "", "error": str(e)}
+        return {"ok": False, "total": 0, "logs": "", "error": str(e)}
 
 
 # --- eSIM (lpac) Handlers ---

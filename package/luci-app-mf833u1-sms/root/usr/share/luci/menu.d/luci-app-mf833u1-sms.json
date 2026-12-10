@@ -41,5 +41,13 @@
 			"type": "view",
 			"path": "mf833u1-sms/settings"
 		}
+	},
+	"admin/services/mf833u1-sms/logs": {
+		"title": "运行日志",
+		"order": 50,
+		"action": {
+			"type": "view",
+			"path": "mf833u1-sms/logs"
+		}
 	}
 }

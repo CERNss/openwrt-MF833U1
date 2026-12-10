@@ -1,6 +1,7 @@
 'use strict';
 'require view';
 'require dom';
+'require ui';
 'require view.mf833u1-sms.common as mf';
 
 var el = mf.el;
@@ -115,9 +116,10 @@ return view.extend({
 	_profiles: null,
 	_notifs: null,
 	_dl: null,
+	_dlDraft: null,
 
 	load: function() {
-		return callStatus();
+		return Promise.all([callStatus(), mf.ensureStyle()]).then(function(r) { return r[0]; });
 	},
 
 	/* ---------------- state helpers ---------------- */
@@ -126,8 +128,8 @@ return view.extend({
 		var st = this._st || {};
 		return {
 			device: (this._devSelect && this._devSelect.value) || st.at_device || '',
-			aid: this._aidInput ? (this._aidInput.value || '').trim() : (st.custom_aid || ''),
-			proxy: this._proxyInput ? (this._proxyInput.value || '').trim() : (st.proxy || '')
+			aid: st.custom_aid || '',
+			proxy: st.proxy || ''
 		};
 	},
 
@@ -276,12 +278,7 @@ return view.extend({
 					return;
 				}
 				self.stage('读取 Profile 列表', HOLD.list);
-				return self.doProfiles().then(function() {
-					if (self._notifDetails && self._notifDetails.open) {
-						self.stage('读取通知队列', HOLD.notif);
-						return self.doNotifs();
-					}
-				});
+				return self.doProfiles();
 			});
 		});
 	},
@@ -372,6 +369,7 @@ return view.extend({
 	onNotif: function(action, seq) {
 		var self = this;
 		var p = this.params();
+		var needsConfirm = action === 'remove' || action === 'process_all';
 		var pre = Promise.resolve(true);
 		if (action === 'remove') {
 			pre = mf.confirm({
@@ -388,6 +386,8 @@ return view.extend({
 			});
 		}
 		return pre.then(function(yes) {
+			if (needsConfirm)
+				self.openNotifsModal(true);
 			if (!yes)
 				return;
 			var labels = { process: '上报通知', process_all: '上报全部通知', remove: '移除通知' };
@@ -410,27 +410,31 @@ return view.extend({
 
 	onDownload: function() {
 		var self = this;
-		var code = (this._actInput.value || '').trim();
+		var draft = this._dlDraft || {};
+		var code = (this._actInput ? this._actInput.value : (draft.code || '')).trim();
 		var parsed = parseActivation(code);
 		if (!parsed || !parsed.ok) {
 			mf.notify('请先填写完整的激活码：LPA:1$SM-DP+地址$MatchingID', 'warning');
-			this._actInput.focus();
+			if (this._actInput)
+				this._actInput.focus();
 			return Promise.resolve();
 		}
-		var cc = (this._ccInput.value || '').trim();
-		var imei = (this._imeiInput.value || '').trim();
+		var cc = (this._ccInput ? this._ccInput.value : (draft.cc || '')).trim();
+		var imei = (this._imeiInput ? this._imeiInput.value : (draft.imei || '')).trim();
 		if (parsed.cc_required && !cc) {
-			this._dlAdvanced.open = true;
-			this._ccInput.focus();
+			if (this._ccInput)
+				this._ccInput.focus();
 			mf.notify('该激活码要求填写确认码（Confirmation Code）', 'warning');
 			return Promise.resolve();
 		}
 		if (imei && !/^\d{14,16}$/.test(imei)) {
 			mf.notify('IMEI 应为 15 位数字', 'warning');
+			if (this._imeiInput)
+				this._imeiInput.focus();
 			return Promise.resolve();
 		}
 		var p = this.params();
-		var oneOffProxy = (this._dlProxyInput.value || '').trim();
+		var oneOffProxy = (this._dlProxyInput ? this._dlProxyInput.value : (draft.proxy || '')).trim();
 
 		return this.lpacOp('下载 eSIM Profile', HOLD.download, function() {
 			var started = Date.now();
@@ -446,19 +450,19 @@ return view.extend({
 				self.track(res);
 				window.clearInterval(timer);
 				self._dl = { running: false, res: res, elapsed: Math.round((Date.now() - started) / 1000) };
-				self.paintDownload();
 				if (res && res.ok) {
 					mf.notify('eSIM Profile 下载成功');
-					self._actInput.value = '';
-					self.paintParse();
+					self._dlDraft = { code: '', cc: '', imei: '', proxy: '' };
+					if (self._actInput && self._actInput.isConnected) {
+						self._actInput.value = '';
+						if (self._ccInput) self._ccInput.value = '';
+						self.paintParse();
+					}
+					self.paintDownload();
 					self.stage('刷新 Profile 列表', HOLD.list);
-					return self.doProfiles().then(function() {
-						if (self._notifDetails && self._notifDetails.open) {
-							self.stage('刷新通知队列', HOLD.notif);
-							return self.doNotifs();
-						}
-					});
+					return self.doProfiles();
 				}
+				self.paintDownload();
 			});
 		});
 	},
@@ -475,7 +479,8 @@ return view.extend({
 			mf.notify('当前浏览器不支持本地识别二维码，请手动粘贴激活码', 'warning');
 			return;
 		}
-		dom.content(this._dropHint, [el('span', { 'class': 'mf-spin' }), ' 正在识别…']);
+		if (this._dropHint && this._dropHint.isConnected)
+			dom.content(this._dropHint, [el('span', { 'class': 'mf-spin' }), ' 正在识别…']);
 		var detector;
 		try {
 			detector = new window.BarcodeDetector({ formats: ['qr_code'] });
@@ -493,7 +498,9 @@ return view.extend({
 			} else if (!/^lpa:/i.test(val) && !(parseActivation(val) || {}).ok) {
 				mf.notify('二维码内容不是 eSIM 激活码：' + val.substring(0, 60), 'warning');
 			} else {
-				self._actInput.value = val;
+				self._dlDraft.code = val;
+				if (self._actInput && self._actInput.isConnected)
+					self._actInput.value = val;
 				self.paintParse();
 				mf.notify('已从二维码读取激活码');
 			}
@@ -502,6 +509,215 @@ return view.extend({
 		}).then(function() {
 			self.paintDrop();
 		});
+	},
+
+	/* ---------------- Modals ---------------- */
+
+	openConfigModal: function() {
+		var self = this;
+		var st = this._st || {};
+
+		var aidInput = el('input', {
+			'type': 'text',
+			'class': 'cbi-input-text mf-input mf-mono',
+			'value': st.custom_aid || '',
+			'placeholder': '留空使用默认 ' + (st.default_aid || 'A0000005591010FFFFFFFF8900000100'),
+			'spellcheck': 'false'
+		});
+		var proxyInput = el('input', {
+			'type': 'text',
+			'class': 'cbi-input-text mf-input',
+			'value': st.proxy || '',
+			'placeholder': 'http://127.0.0.1:7890 或 socks5h://127.0.0.1:1080（可选）',
+			'spellcheck': 'false'
+		});
+		var autoRefresh = st.auto_refresh !== false;
+		var autoToggle = mf.toggle(autoRefresh, function(on) { autoRefresh = !!on; return true; }, '切换 Profile 后自动刷新基带 (AT+CFUN)');
+
+		var cancelBtn = el('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral mf-btn' }, '取消');
+		cancelBtn.addEventListener('click', function() { ui.hideModal(); });
+
+		var saveBtn = mf.btn('保存配置', {
+			kind: 'save',
+			click: function() {
+				return self.saveConfig({
+					at_device: (self._devSelect && self._devSelect.value) || st.at_device || '/dev/ttyUSB0',
+					custom_aid: (aidInput.value || '').trim(),
+					proxy: (proxyInput.value || '').trim(),
+					auto_refresh: autoRefresh
+				}).then(function(ok) {
+					if (ok) {
+						ui.hideModal();
+						mf.notify('eSIM 配置已保存');
+					}
+				});
+			}
+		});
+
+		ui.showModal('eSIM 高级配置', [
+			mf.modalWrap([
+				el('div', { 'class': 'mf-modal-body' }, [
+					el('div', { 'class': 'mf-field' }, [
+						el('label', {}, '自定义 ISD-R AID'),
+						aidInput,
+						el('span', { 'class': 'mf-hint' }, '仅部分非标准 eSIM 卡需要；保存后点「读取芯片 & 列表」即可生效。')
+					]),
+					el('div', { 'class': 'mf-field' }, [
+						el('label', {}, '下载 / 上报代理'),
+						proxyInput,
+						el('span', { 'class': 'mf-hint' }, '访问境外 SM-DP+ 服务器时使用；支持 http:// 与 socks5h://，若已开透明代理可留空。')
+					]),
+					el('div', { 'style': 'padding-top:4px' }, autoToggle)
+				]),
+				el('div', { 'class': 'right mf-modal-actions' }, [cancelBtn, saveBtn])
+			])
+		]);
+	},
+
+	openDownloadModal: function() {
+		var self = this;
+		var lpacOk = !!(this._st && this._st.lpac_installed);
+		if (!this._dlDraft)
+			this._dlDraft = { code: '', cc: '', imei: '', proxy: '' };
+		var draft = this._dlDraft;
+
+		this._actInput = el('textarea', {
+			'class': 'cbi-input-textarea mf-textarea is-mono',
+			'rows': '2',
+			'placeholder': 'LPA:1$rsp.example.com$XXXX-XXXX-XXXX-XXXX',
+			'spellcheck': 'false',
+			'style': 'min-height:64px'
+		});
+		this._actInput.value = draft.code || '';
+		this._actInput.addEventListener('input', function() {
+			draft.code = self._actInput.value;
+			self.paintParse();
+		});
+		this._parseEl = el('div', {});
+
+		this._ccInput = el('input', { 'type': 'text', 'class': 'cbi-input-text mf-input', 'value': draft.cc || '', 'placeholder': '运营商要求时填写', 'autocomplete': 'off' });
+		this._imeiInput = el('input', { 'type': 'text', 'class': 'cbi-input-text mf-input mf-mono', 'value': draft.imei || '', 'placeholder': '留空使用棒子 IMEI', 'inputmode': 'numeric' });
+		this._dlProxyInput = el('input', { 'type': 'text', 'class': 'cbi-input-text mf-input', 'value': draft.proxy || '', 'placeholder': '留空使用高级配置代理' });
+		this._ccInput.addEventListener('input', function() { draft.cc = self._ccInput.value; });
+		this._imeiInput.addEventListener('input', function() { draft.imei = self._imeiInput.value; });
+		this._dlProxyInput.addEventListener('input', function() { draft.proxy = self._dlProxyInput.value; });
+
+		var fileInput = el('input', { 'type': 'file', 'accept': 'image/*', 'class': 'mf-drop-file' });
+		fileInput.addEventListener('change', function() {
+			if (fileInput.files && fileInput.files[0])
+				self.decodeQr(fileInput.files[0]);
+			fileInput.value = '';
+		});
+		this._dropHint = el('span', { 'class': 'mf-small' });
+		this._drop = el('div', { 'class': 'mf-drop', 'tabindex': '0', 'role': 'button', 'aria-label': '上传 eSIM 二维码图片' }, [
+			el('span', { 'class': 'mf-drop-ico' }, '▦'),
+			this._dropHint,
+			fileInput
+		]);
+		this._drop.addEventListener('click', function() { if (self._qrSupported) fileInput.click(); });
+		this._drop.addEventListener('keydown', function(ev) {
+			if ((ev.key === 'Enter' || ev.key === ' ') && self._qrSupported) {
+				ev.preventDefault();
+				fileInput.click();
+			}
+		});
+		this._drop.addEventListener('dragover', function(ev) { ev.preventDefault(); self._drop.classList.add('is-over'); });
+		this._drop.addEventListener('dragleave', function() { self._drop.classList.remove('is-over'); });
+		this._drop.addEventListener('drop', function(ev) {
+			ev.preventDefault();
+			self._drop.classList.remove('is-over');
+			var f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+			if (f)
+				self.decodeQr(f);
+		});
+		var onPaste = function(ev) {
+			var items = (ev.clipboardData && ev.clipboardData.items) || [];
+			for (var i = 0; i < items.length; i++) {
+				if (items[i].kind === 'file' && /^image\//.test(items[i].type)) {
+					ev.preventDefault();
+					self.decodeQr(items[i].getAsFile());
+					return;
+				}
+			}
+		};
+		this._drop.addEventListener('paste', onPaste);
+		this._actInput.addEventListener('paste', onPaste);
+
+		this._dlStatusEl = el('div', {});
+		this._dlStartBtn = mf.btn('开始下载', {
+			kind: 'apply',
+			disabled: !lpacOk || !!(this._dl && this._dl.running),
+			click: function() { return self.onDownload(); }
+		});
+		this._dlCloseBtn = el('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral mf-btn' },
+			(this._dl && this._dl.running) ? '后台继续' : '关闭');
+		this._dlCloseBtn.addEventListener('click', function() { ui.hideModal(); });
+
+		ui.showModal('空中写新 eSIM（下载 Profile）', [
+			mf.modalWrap([
+				el('div', { 'class': 'mf-modal-body' }, [
+					el('div', { 'class': 'mf-field' }, [
+						el('label', {}, '激活码 (LPA)'),
+						this._actInput,
+						this._parseEl
+					]),
+					el('div', { 'class': 'mf-field' }, [
+						el('label', {}, '或识别二维码'),
+						this._drop
+					]),
+					el('div', { 'class': 'mf-fields' }, [
+						el('div', { 'class': 'mf-field' }, [el('label', {}, 'Confirmation Code（可选）'), this._ccInput]),
+						el('div', { 'class': 'mf-field' }, [el('label', {}, '自定义 IMEI（可选）'), this._imeiInput]),
+						el('div', { 'class': 'mf-field' }, [el('label', {}, '本次下载代理（可选）'), this._dlProxyInput])
+					]),
+					this._dlStatusEl,
+					el('div', { 'class': 'mf-small mf-muted' }, '下载的 Profile 默认为停用状态，不会影响当前号码。')
+				]),
+				el('div', { 'class': 'right mf-modal-actions' }, [this._dlCloseBtn, this._dlStartBtn])
+			])
+		]);
+
+		this.paintParse();
+		this.paintDrop();
+		this.paintDownload();
+
+		window.setTimeout(function() {
+			if (self._actInput && self._actInput.isConnected && !(self._dl && self._dl.running))
+				self._actInput.focus();
+		}, 30);
+	},
+
+	openNotifsModal: function(skipAutoFetch) {
+		var self = this;
+		var lpacOk = !!(this._st && this._st.lpac_installed);
+
+		this._notifBody = el('div', {});
+		this._notifCount = el('span', {});
+
+		var closeBtn = el('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral mf-btn' }, '关闭');
+		closeBtn.addEventListener('click', function() { ui.hideModal(); });
+
+		ui.showModal('运营商通知队列 (Notifications)', [
+			mf.modalWrap([
+				el('div', { 'class': 'mf-modal-body' }, [
+					el('div', { 'class': 'mf-small mf-muted' }, '下载 / 启用 / 删除 Profile 后芯片会生成通知，上报给运营商后即可清理；部分运营商依赖它完成激活。'),
+					el('div', { 'class': 'mf-row-between' }, [
+						this._notifCount,
+						el('div', { 'class': 'mf-row' }, [
+							mf.btn('刷新', { kind: 'neutral', small: true, disabled: !lpacOk, click: function() { return self.lpacOp('读取通知队列', HOLD.notif, function() { return self.doNotifs(); }); } }),
+							mf.btn('全部上报并清理', { kind: 'action', small: true, disabled: !lpacOk, click: function() { return self.onNotif('process_all'); } })
+						])
+					]),
+					this._notifBody
+				]),
+				el('div', { 'class': 'right mf-modal-actions' }, [closeBtn])
+			])
+		]);
+
+		this.paintNotifs();
+		if (!skipAutoFetch && !this._notifs && lpacOk && !this._lock && !readBusy()) {
+			this.lpacOp('读取通知队列', HOLD.notif, function() { return self.doNotifs(); });
+		}
 	},
 
 	/* ---------------- painters ---------------- */
@@ -518,7 +734,7 @@ return view.extend({
 				el('li', {}, 'MF833U1 使用 Micro-SIM 卡槽，请插入 520eSIM / 9eSIM / ESTKme 等实体 eSIM 卡（Nano 卡请配卡套）。'),
 				el('li', {}, '普通运营商 SIM 卡没有 eUICC 芯片，无法写入 eSIM Profile。'),
 				el('li', {}, '插卡后点击「刷新基带」或重启棒子，再点击「读取芯片 & 列表」。'),
-				el('li', {}, '非标准卡可在「eSIM 高级配置」中填写自定义 ISD-R AID 后重试。')
+				el('li', {}, '非标准卡可在右上角「⚙ 高级配置」中填写自定义 ISD-R AID 后重试。')
 			]));
 		} else if (!c.ok) {
 			body = el('div', {}, [
@@ -565,7 +781,7 @@ return view.extend({
 			body = mf.banner(r.timeout ? 'warn' : 'err', r.timeout ? '读取 Profile 列表超时' : '读取 Profile 列表失败', mf.errText(r));
 		} else if (!(r.profiles || []).length) {
 			count = 0;
-			body = mf.empty('✨', '芯片内还没有 Profile', '在上方「空中写新 eSIM」粘贴运营商提供的激活码即可下载。');
+			body = mf.empty('✨', '芯片内还没有 Profile', '点击右上角「+ 写入新 eSIM」，粘贴运营商提供的激活码即可下载。');
 		} else {
 			count = r.profiles.length;
 			body = el('div', { 'class': 'mf-profiles' }, r.profiles.map(function(p) {
@@ -615,7 +831,10 @@ return view.extend({
 	},
 
 	paintParse: function() {
-		var parsed = parseActivation(this._actInput.value);
+		if (!this._parseEl || !this._parseEl.isConnected)
+			return;
+		var val = this._actInput ? this._actInput.value : '';
+		var parsed = parseActivation(val);
 		if (!parsed) {
 			dom.content(this._parseEl, el('div', { 'class': 'mf-small mf-muted' }, '格式：LPA:1$SM-DP+地址$MatchingID（运营商邮件 / 二维码中提供）'));
 			return;
@@ -624,16 +843,16 @@ return view.extend({
 			dom.content(this._parseEl, mf.banner('warn', '无法识别激活码', '请确认以 LPA:1$ 开头，并以 $ 分隔 SM-DP+ 地址与 MatchingID。'));
 			return;
 		}
-		if (parsed.cc_required)
-			this._dlAdvanced.open = true;
 		dom.content(this._parseEl, el('div', { 'class': 'mf-parse' }, [
 			el('span', {}, 'SM-DP+'), el('span', {}, parsed.smdp || '—'),
 			el('span', {}, 'MatchingID'), el('span', {}, parsed.matching_id || '（空）'),
-			el('span', {}, '确认码'), el('span', {}, parsed.cc_required ? '需要，请在下方高级选项填写' : '不需要')
+			el('span', {}, '确认码'), el('span', {}, parsed.cc_required ? '需要，请在下方填写 Confirmation Code' : '不需要')
 		]));
 	},
 
 	paintDrop: function() {
+		if (!this._drop || !this._drop.isConnected || !this._dropHint)
+			return;
 		this._drop.classList.toggle('is-disabled', !this._qrSupported);
 		dom.content(this._dropHint, this._qrSupported
 			? '拖入 / 粘贴 / 点击选择二维码图片'
@@ -641,7 +860,34 @@ return view.extend({
 	},
 
 	paintDownload: function() {
+		var self = this;
 		var d = this._dl;
+
+		if (this._dlBannerEl) {
+			if (d && d.running) {
+				var openBtn = el('button', { 'type': 'button', 'class': 'mf-iconbtn' }, '查看进度');
+				openBtn.addEventListener('click', function() { self.openDownloadModal(); });
+				dom.content(this._dlBannerEl, mf.banner('info', '正在后台下载并写入 eSIM Profile（已用时 ' + d.elapsed + ' 秒）',
+					el('div', { 'class': 'mf-stack', 'style': 'gap:6px;margin-top:4px' }, [
+						el('div', { 'class': 'mf-progress' }),
+						el('div', { 'class': 'mf-row-between' }, [
+							el('span', { 'class': 'mf-small mf-muted' }, '请勿拔出棒子或刷新页面，完成后将自动更新下方 Profile 列表。'),
+							openBtn
+						])
+					])));
+			} else {
+				dom.content(this._dlBannerEl, null);
+			}
+		}
+
+		if (this._dlStartBtn && this._dlStartBtn.isConnected)
+			this._dlStartBtn.disabled = !(this._st && this._st.lpac_installed) || !!(d && d.running);
+		if (this._dlCloseBtn && this._dlCloseBtn.isConnected)
+			this._dlCloseBtn.textContent = (d && d.running) ? '后台继续' : '关闭';
+
+		if (!this._dlStatusEl || !this._dlStatusEl.isConnected)
+			return;
+
 		if (!d) {
 			dom.content(this._dlStatusEl, null);
 			return;
@@ -661,7 +907,7 @@ return view.extend({
 		var res = d.res || {};
 		if (res.ok) {
 			dom.content(this._dlStatusEl, mf.banner('ok', '下载完成（用时 ' + d.elapsed + ' 秒）',
-				'新 Profile 已写入芯片，默认处于停用状态；在下方列表中点击「启用并切卡」即可使用。'));
+				'新 Profile 已写入芯片，默认处于停用状态；关闭本弹窗后在 Profile 列表中点击「启用并切卡」即可使用。'));
 			return;
 		}
 		var extra = res.stderr || (res.data !== undefined && res.data !== null ? shortJson(res.data) : '') || res.raw || '';
@@ -670,16 +916,18 @@ return view.extend({
 				el('div', {}, mf.errText(res)),
 				res.timeout ? el('div', { 'class': 'mf-small', 'style': 'margin-top:4px' }, '下载可能仍在棒子上进行。页面已对串口加锁，倒计时结束后再点击 Profile 列表的「刷新列表」确认结果，切勿重复下载。') : null
 			]),
-			extra ? mf.details('查看 lpac 详细输出', el('pre', { 'class': 'mf-log', 'style': 'max-height:200px' }, String(extra)), false, 'is-plain') : null
+			extra ? el('pre', { 'class': 'mf-pre', 'style': 'margin-top:8px' }, String(extra)) : null
 		]));
 	},
 
 	paintNotifs: function() {
+		if (!this._notifBody || !this._notifBody.isConnected)
+			return;
 		var self = this;
 		var r = this._notifs;
 		var body;
 		if (!r) {
-			body = el('div', { 'class': 'mf-small mf-muted' }, '展开后自动读取。');
+			body = el('div', { 'class': 'mf-small mf-muted', 'style': 'padding:8px 0' }, '点击「刷新」读取芯片中的待上报通知。');
 		} else if (r.loading) {
 			body = mf.skeleton(2);
 		} else if (!r.ok) {
@@ -712,7 +960,8 @@ return view.extend({
 			}
 		}
 		dom.content(this._notifBody, body);
-		dom.content(this._notifCount, r && r.ok && Array.isArray(r.data) ? mf.pill(r.data.length + ' 条', r.data.length ? 'warn' : 'muted') : null);
+		if (this._notifCount && this._notifCount.isConnected)
+			dom.content(this._notifCount, r && r.ok && Array.isArray(r.data) ? mf.pill('共 ' + r.data.length + ' 条', r.data.length ? 'warn' : 'muted') : null);
 	},
 
 	/* ---------------- render ---------------- */
@@ -724,6 +973,16 @@ return view.extend({
 		var lpacOk = !!st.lpac_installed;
 		var devs = st.at_devices || [];
 
+		this._qrSupported = typeof window.BarcodeDetector === 'function' && typeof window.createImageBitmap === 'function';
+		if (this._qrSupported && typeof window.BarcodeDetector.getSupportedFormats === 'function') {
+			window.BarcodeDetector.getSupportedFormats().then(function(fmts) {
+				if ((fmts || []).indexOf('qr_code') === -1) {
+					self._qrSupported = false;
+					self.paintDrop();
+				}
+			}).catch(function() {});
+		}
+
 		/* --- header --- */
 		var devOptions = devs.length ? devs : [st.at_device || '/dev/ttyUSB0'];
 		this._devSelect = el('select', { 'class': 'cbi-input-select', 'style': 'width:auto;margin:0' }, devOptions.map(function(d) {
@@ -733,9 +992,9 @@ return view.extend({
 			var dev = self._devSelect.value;
 			self.saveConfig({
 				at_device: dev,
-				custom_aid: st.custom_aid || '',
-				proxy: st.proxy || '',
-				auto_refresh: st.auto_refresh !== false
+				custom_aid: (self._st && self._st.custom_aid) || '',
+				proxy: (self._st && self._st.proxy) || '',
+				auto_refresh: !self._st || self._st.auto_refresh !== false
 			}).then(function(ok) {
 				if (ok)
 					mf.notify('AT 串口已切换为 ' + dev);
@@ -748,6 +1007,26 @@ return view.extend({
 			? mf.pill('lpac ' + (st.lpac_version && String(st.lpac_version).length < 24 ? st.lpac_version : '已安装'), 'ok')
 			: mf.pill('未安装 lpac', 'err');
 
+		var writeBtn = el('button', {
+			'type': 'button',
+			'class': 'btn cbi-button cbi-button-apply mf-btn',
+			'disabled': !lpacOk ? '' : null
+		}, '+ 写入新 eSIM');
+		writeBtn.addEventListener('click', function() { self.openDownloadModal(); });
+
+		var notifBtn = el('button', {
+			'type': 'button',
+			'class': 'btn cbi-button cbi-button-neutral mf-btn',
+			'disabled': !lpacOk ? '' : null
+		}, '通知队列');
+		notifBtn.addEventListener('click', function() { self.openNotifsModal(); });
+
+		var cfgBtn = el('button', {
+			'type': 'button',
+			'class': 'btn cbi-button cbi-button-neutral mf-btn'
+		}, '⚙ 高级配置');
+		cfgBtn.addEventListener('click', function() { self.openConfigModal(); });
+
 		var hero = el('div', { 'class': 'mf-hero' }, [
 			el('div', { 'class': 'mf-hero-main' }, [
 				el('h2', { 'class': 'mf-hero-title' }, ['eSIM 管理', lpacPill]),
@@ -759,164 +1038,15 @@ return view.extend({
 				])
 			]),
 			el('div', { 'class': 'mf-hero-actions' }, [
-				mf.btn('读取芯片 & 列表', { kind: 'apply', disabled: !lpacOk, click: function() { return self.readAll(); } }),
-				mf.btn('刷新基带 (AT+CFUN)', { kind: 'neutral', disabled: !devs.length, click: function() { return self.onRefreshModem(); } })
+				writeBtn,
+				mf.btn('读取芯片 & 列表', { kind: 'action', disabled: !lpacOk, click: function() { return self.readAll(); } }),
+				notifBtn,
+				cfgBtn,
+				mf.btn('刷新基带', { kind: 'neutral', disabled: !devs.length, title: '通过 AT+CFUN=0 → 1 刷新基带', click: function() { return self.onRefreshModem(); } })
 			])
 		]);
 
-		/* --- advanced config --- */
-		this._aidInput = el('input', {
-			'type': 'text',
-			'class': 'cbi-input-text mf-input mf-mono',
-			'value': st.custom_aid || '',
-			'placeholder': '留空使用默认 ' + (st.default_aid || 'A0000005591010FFFFFFFF8900000100'),
-			'spellcheck': 'false'
-		});
-		this._proxyInput = el('input', {
-			'type': 'text',
-			'class': 'cbi-input-text mf-input',
-			'value': st.proxy || '',
-			'placeholder': 'http://127.0.0.1:7890（可选）',
-			'spellcheck': 'false'
-		});
-		var autoRefresh = st.auto_refresh !== false;
-		var autoToggle = mf.toggle(autoRefresh, function(on) { autoRefresh = !!on; return true; }, '切换 Profile 后自动刷新基带');
-
-		var advanced = mf.details('eSIM 高级配置', el('div', { 'class': 'mf-stack', 'style': 'gap:12px' }, [
-			el('div', { 'class': 'mf-fields' }, [
-				el('div', { 'class': 'mf-field' }, [
-					el('label', {}, '自定义 ISD-R AID'),
-					this._aidInput,
-					el('span', { 'class': 'mf-hint' }, '仅部分非标准 eSIM 卡需要，修改后可直接点「读取芯片」测试再保存。')
-				]),
-				el('div', { 'class': 'mf-field' }, [
-					el('label', {}, '下载 / 上报代理'),
-					this._proxyInput,
-					el('span', { 'class': 'mf-hint' }, '访问境外 SM-DP+ 服务器时使用；支持 http:// 与 socks5h://。')
-				])
-			]),
-			el('div', { 'class': 'mf-row-between' }, [
-				autoToggle,
-				mf.btn('保存配置', {
-					kind: 'save',
-					click: function() {
-						return self.saveConfig({
-							at_device: self._devSelect.value,
-							custom_aid: (self._aidInput.value || '').trim(),
-							proxy: (self._proxyInput.value || '').trim(),
-							auto_refresh: autoRefresh
-						}).then(function(ok) {
-							if (ok)
-								mf.notify('eSIM 配置已保存');
-						});
-					}
-				})
-			])
-		]), false);
-
-		/* --- download card --- */
-		this._actInput = el('textarea', {
-			'class': 'cbi-input-textarea mf-textarea is-mono',
-			'rows': '2',
-			'placeholder': 'LPA:1$rsp.example.com$XXXX-XXXX-XXXX-XXXX',
-			'spellcheck': 'false',
-			'style': 'min-height:64px'
-		});
-		this._actInput.addEventListener('input', function() { self.paintParse(); });
-		this._parseEl = el('div', {});
-
-		this._ccInput = el('input', { 'type': 'text', 'class': 'cbi-input-text mf-input', 'placeholder': '运营商要求时填写', 'autocomplete': 'off' });
-		this._imeiInput = el('input', { 'type': 'text', 'class': 'cbi-input-text mf-input mf-mono', 'placeholder': '留空使用棒子 IMEI', 'inputmode': 'numeric' });
-		this._dlProxyInput = el('input', { 'type': 'text', 'class': 'cbi-input-text mf-input', 'placeholder': '留空使用高级配置中的代理' });
-		this._dlAdvanced = mf.details('高级下载选项（确认码 / IMEI / 临时代理）', el('div', { 'class': 'mf-fields' }, [
-			el('div', { 'class': 'mf-field' }, [el('label', {}, 'Confirmation Code'), this._ccInput]),
-			el('div', { 'class': 'mf-field' }, [el('label', {}, '自定义 IMEI'), this._imeiInput]),
-			el('div', { 'class': 'mf-field' }, [el('label', {}, '本次下载代理'), this._dlProxyInput])
-		]), false, 'is-plain');
-
-		this._qrSupported = typeof window.BarcodeDetector === 'function' && typeof window.createImageBitmap === 'function';
-		var fileInput = el('input', { 'type': 'file', 'accept': 'image/*', 'class': 'mf-drop-file' });
-		fileInput.addEventListener('change', function() {
-			if (fileInput.files && fileInput.files[0])
-				self.decodeQr(fileInput.files[0]);
-			fileInput.value = '';
-		});
-		this._dropHint = el('span', { 'class': 'mf-small' });
-		this._drop = el('div', { 'class': 'mf-drop', 'tabindex': '0', 'role': 'button', 'aria-label': '上传 eSIM 二维码图片' }, [
-			el('span', { 'class': 'mf-drop-ico' }, '▦'),
-			this._dropHint,
-			fileInput
-		]);
-		this._drop.addEventListener('click', function() { if (self._qrSupported) fileInput.click(); });
-		this._drop.addEventListener('keydown', function(ev) {
-			if ((ev.key === 'Enter' || ev.key === ' ') && self._qrSupported) {
-				ev.preventDefault();
-				fileInput.click();
-			}
-		});
-		this._drop.addEventListener('dragover', function(ev) { ev.preventDefault(); self._drop.classList.add('is-over'); });
-		this._drop.addEventListener('dragleave', function() { self._drop.classList.remove('is-over'); });
-		this._drop.addEventListener('drop', function(ev) {
-			ev.preventDefault();
-			self._drop.classList.remove('is-over');
-			var f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
-			if (f)
-				self.decodeQr(f);
-		});
-		var onPaste = function(ev) {
-			var items = (ev.clipboardData && ev.clipboardData.items) || [];
-			for (var i = 0; i < items.length; i++) {
-				if (items[i].kind === 'file' && /^image\//.test(items[i].type)) {
-					ev.preventDefault();
-					self.decodeQr(items[i].getAsFile());
-					return;
-				}
-			}
-		};
-		this._drop.addEventListener('paste', onPaste);
-		this._actInput.addEventListener('paste', onPaste);
-
-		this._dlStatusEl = el('div', {});
-
-		var downloadCard = mf.card('空中写新 eSIM（下载 Profile）', { icon: '⬇', iconTone: 'violet', large: true }, el('div', { 'class': 'mf-stack', 'style': 'gap:12px' }, [
-			el('div', { 'class': 'mf-grid-2', 'style': 'grid-template-columns:repeat(auto-fit,minmax(260px,1fr))' }, [
-				el('div', { 'class': 'mf-field' }, [
-					el('label', {}, '激活码'),
-					this._actInput,
-					this._parseEl
-				]),
-				el('div', { 'class': 'mf-field' }, [
-					el('label', {}, '或识别二维码'),
-					this._drop
-				])
-			]),
-			this._dlAdvanced,
-			el('div', { 'class': 'mf-row-between' }, [
-				el('span', { 'class': 'mf-small mf-muted' }, '下载的 Profile 默认为停用状态，不会影响当前号码。'),
-				mf.btn('开始下载', { kind: 'apply', disabled: !lpacOk, click: function() { return self.onDownload(); } })
-			]),
-			this._dlStatusEl
-		]));
-
-		/* --- notifications --- */
-		this._notifBody = el('div', {});
-		this._notifCount = el('span', {});
-		var notifToolbar = el('div', { 'class': 'mf-row-between', 'style': 'margin-bottom:6px' }, [
-			el('span', { 'class': 'mf-small mf-muted' }, '下载 / 启用 / 删除 Profile 后芯片会生成通知，上报给运营商后即可清理；部分运营商依赖它完成激活。'),
-			el('div', { 'class': 'mf-row' }, [
-				mf.btn('刷新', { kind: 'neutral', small: true, click: function() { return self.lpacOp('读取通知队列', HOLD.notif, function() { return self.doNotifs(); }); } }),
-				mf.btn('全部上报并清理', { kind: 'action', small: true, click: function() { return self.onNotif('process_all'); } })
-			])
-		]);
-		this._notifDetails = el('details', { 'class': 'mf-details' }, [
-			el('summary', { 'class': 'mf-summary' }, ['运营商通知队列 (Notifications)', this._notifCount]),
-			el('div', { 'class': 'mf-details-body' }, [notifToolbar, this._notifBody])
-		]);
-		this._notifDetails.addEventListener('toggle', function() {
-			if (self._notifDetails.open && !self._notifs && lpacOk)
-				self.lpacOp('读取通知队列', HOLD.notif, function() { return self.doNotifs(); });
-		});
-
+		this._dlBannerEl = el('div', {});
 		this._chipEl = el('div', {});
 		this._profilesEl = el('div', {});
 
@@ -931,26 +1061,14 @@ return view.extend({
 		var rootEl = mf.root('mf-esim', [
 			hero,
 			alerts,
-			el('div', { 'style': 'margin-bottom:14px' }, advanced),
-			el('div', { 'class': 'mf-grid-2' }, [this._chipEl, downloadCard]),
-			el('div', { 'class': 'mf-mt' }, this._profilesEl),
-			el('div', { 'class': 'mf-mt' }, this._notifDetails)
+			this._dlBannerEl,
+			this._chipEl,
+			el('div', { 'class': 'mf-mt' }, this._profilesEl)
 		]);
 
 		this.paintChip();
 		this.paintProfiles();
-		this.paintParse();
-		this.paintDrop();
-		this.paintNotifs();
-
-		if (this._qrSupported && typeof window.BarcodeDetector.getSupportedFormats === 'function') {
-			window.BarcodeDetector.getSupportedFormats().then(function(fmts) {
-				if ((fmts || []).indexOf('qr_code') === -1) {
-					self._qrSupported = false;
-					self.paintDrop();
-				}
-			}).catch(function() {});
-		}
+		this.paintDownload();
 
 		/* Auto-read the chip once on page entry (single lpac session, no polling) */
 		this.paintLock();

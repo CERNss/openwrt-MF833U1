@@ -98,7 +98,15 @@
 	display: grid;
 	grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
 	gap: var(--mf-gap);
-	align-items: start;
+	align-items: stretch;
+}
+.mf-app .mf-slot {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+.mf-app .mf-slot > .mf-card {
+	flex: 1 1 auto;
 }
 .mf-app .mf-mt { margin-top: var(--mf-gap); }
 
@@ -443,10 +451,22 @@
 .mf-app .mf-iconbtn.mf-tone-err { color: var(--mf-err-text); }
 .mf-app .mf-iconbtn.mf-tone-err:hover { background: var(--mf-err-soft); border-color: rgba(220, 38, 38, .4); }
 
-/* Inputs: we keep LuCI's cbi-input-* classes and only fix widths */
-.mf-app .mf-input { width: 100%; max-width: 100%; margin: 0; }
-.mf-app .mf-input-inline { width: 220px; max-width: 100%; margin: 0; }
-.mf-app .mf-textarea { width: 100%; max-width: 100%; min-height: 84px; resize: vertical; margin: 0; font: inherit; }
+/* Inputs: we keep LuCI's cbi-input-* classes and only fix widths & box-sizing.
+ * Override bootstrap/normalize `input[type="search"] { box-sizing: content-box }`
+ * and theme min-width rules so inputs never overflow their container. */
+.mf-app .mf-input,
+.mf-app input.mf-input[type="search"],
+.mf-app input.mf-input[type="text"],
+.mf-app input.mf-input[type="tel"],
+.mf-app select.mf-input,
+.mf-app .mf-textarea {
+	-webkit-box-sizing: border-box;
+	box-sizing: border-box;
+	min-width: 0;
+}
+.mf-app .mf-input { display: block; width: 100%; max-width: 100%; margin: 0; }
+.mf-app .mf-input-inline { -webkit-box-sizing: border-box; box-sizing: border-box; width: 220px; min-width: 0; max-width: 100%; margin: 0; }
+.mf-app .mf-textarea { display: block; width: 100%; max-width: 100%; min-height: 84px; resize: vertical; margin: 0; font: inherit; }
 .mf-app .mf-textarea.is-mono { font-family: var(--mf-mono); font-size: 12.5px; }
 .mf-app .mf-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .mf-app .mf-field > label { font-size: 12.5px; font-weight: 600; opacity: .8; margin: 0; padding: 0; }
@@ -455,8 +475,18 @@
 
 /* Search */
 .mf-app .mf-search { position: relative; flex: 1 1 220px; min-width: 180px; max-width: 360px; }
-.mf-app .mf-search > .mf-search-ico { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); opacity: .5; pointer-events: none; font-size: 13px; }
-.mf-app .mf-search > .mf-input { padding-left: 30px; }
+.mf-app .mf-search > .mf-search-ico { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); opacity: .5; pointer-events: none; font-size: 13px; z-index: 1; }
+.mf-app .mf-search > .mf-input,
+.mf-app .mf-search > input.mf-input[type="search"] {
+	-webkit-box-sizing: border-box;
+	box-sizing: border-box;
+	display: block;
+	width: 100%;
+	min-width: 0;
+	max-width: 100%;
+	padding-left: 30px;
+	padding-right: 10px;
+}
 
 /* ---------- Toolbar ---------- */
 .mf-app .mf-toolbar {
@@ -605,12 +635,15 @@
 	transition: max-height .2s;
 }
 .mf-app .mf-log.is-expanded { max-height: 70vh; }
+.mf-app .mf-log.is-full { height: 62vh; min-height: 360px; max-height: 76vh; }
+.mf-app .mf-log-card { padding: 12px; }
 .mf-app .mf-log .mf-log-line { display: block; }
 .mf-app .mf-log .mf-log-ts { color: #64748b; }
 .mf-app .mf-log .is-err { color: #fca5a5; }
 .mf-app .mf-log .is-warn { color: #fcd34d; }
 .mf-app .mf-log .is-ok { color: #86efac; }
 .mf-app .mf-log .mf-log-empty { color: #64748b; font-style: italic; }
+.mf-app .mf-log mark { background: rgba(250, 204, 21, .32); color: #fef08a; border-radius: 3px; padding: 0 2px; }
 
 /* ---------- SMS list ---------- */
 .mf-app .mf-sms-list { display: flex; flex-direction: column; gap: 10px; }
@@ -686,8 +719,6 @@
 .mf-app .mf-otp.is-done .mf-otp-copy,
 .mf-app .mf-otp.is-done .mf-otp-code { color: var(--mf-ok-text); }
 
-.mf-app .mf-composer { margin-bottom: var(--mf-gap); }
-.mf-app .mf-composer[hidden] { display: none; }
 .mf-app .mf-counter { font-size: 12px; opacity: .65; font-variant-numeric: tabular-nums; }
 .mf-app .mf-counter.is-warn { color: var(--mf-warn-text); opacity: 1; }
 

@@ -16,7 +16,7 @@
 | 模块 | 能力说明 | 路径 / 产物 |
 | --- | --- | --- |
 | **`mf833u1-sms`** | 零第三方依赖 Python 3 引擎（内置 OpenWrt `python3-light` 缺失 `idna` 编码兜底、无需 `sqlite3`）+ `procd` 守护进程 + USB 热插拔自动绑定 `19d2:0536` 串口与唤醒轮询；支持 **飞书 / Telegram / Bark / 钉钉 / 通用 Webhook** 多通道独立重试、加签、代理、验证码提取、原子 JSON 去重、绕过 R2S 代理直连 `192.168.0.1` | [`package/mf833u1-sms/`](package/mf833u1-sms/)<br>[`mf833u1_ctl.py`](mf833u1_ctl.py) |
-| **`luci-app-mf833u1-sms`** | 全新设计的纯 JS 现代 4 页 LuCI 控制台 + `rpcd` 后端（`luci.mf833u1-sms`，兼容 OpenWrt / ImmortalWrt `23.05` / `24.10` / `25.12+`，适配浅色与深色主题）：<br>① **概览与棒子控制**（替代原厂/魔改 `mod.html`）<br>② **短信收发**（搜索高亮 + 验证码一键复制）<br>③ **eSIM 管理**（`lpac` 空中写卡 / 二维码识别 / 切卡刷新基带 / 通知队列）<br>④ **转发设置**（分页全局配置 + 多通道管理与测试） | [`package/luci-app-mf833u1-sms/`](package/luci-app-mf833u1-sms/) |
+| **`luci-app-mf833u1-sms`** | 全新设计的纯 JS 现代 5 页 LuCI 控制台 + `rpcd` 后端（`luci.mf833u1-sms`，兼容 OpenWrt / ImmortalWrt `23.05` / `24.10` / `25.12+`，适配浅色与深色主题）：<br>① **概览与棒子控制**（替代原厂/魔改 `mod.html`）<br>② **短信收发**（搜索高亮 + 验证码一键复制）<br>③ **eSIM 管理**（`lpac` 空中写卡 / 二维码识别 / 切卡刷新基带 / 通知队列）<br>④ **转发设置**（分页全局配置 + 多通道管理与测试）<br>⑤ **运行日志**（独立日志页：级别筛选 / 关键词高亮 / 行数切换 / 自动刷新开关） | [`package/luci-app-mf833u1-sms/`](package/luci-app-mf833u1-sms/) |
 | **R2S 镜像与部署脚本** | 官方 ImageBuilder 脚本（Linux 原生 / macOS `--docker`）+ GitHub Actions 云端自动构建 + 现有 R2S 一键脚本（同时兼容 `opkg` 与 OpenWrt 25.x `apk`）+ `--wan` / `--sms-only` 双模式网卡脚本 | [`imagebuilder/`](imagebuilder/)<br>[`.github/workflows/build-r2s-image.yml`](.github/workflows/build-r2s-image.yml)<br>[`scripts/`](scripts/) |
 
 ---
@@ -31,7 +31,7 @@
 ├── build-ipk.sh                                   # macOS / Linux 本地双 IPK 构建脚本（无需 SDK）
 ├── package/
 │   ├── mf833u1-sms/                               # 核心包 Makefile、UCI、procd、热插拔（网卡+串口）
-│   └── luci-app-mf833u1-sms/                      # LuCI 4 页 JS/CSS 视图、rpcd 后端、ACL、菜单、uci-defaults
+│   └── luci-app-mf833u1-sms/                      # LuCI 5 页 JS/CSS 视图、rpcd 后端、ACL、菜单、uci-defaults
 ├── imagebuilder/
 │   ├── build-r2s-image.sh                         # NanoPi R2S ImageBuilder 构建脚本
 │   ├── packages.txt                               # 镜像默认预装软件包清单
@@ -44,18 +44,17 @@
 
 ---
 
-## LuCI 4 页控制台说明
+## LuCI 5 页控制台说明
 
 部署完成后打开 R2S LuCI 后台 → 顶部菜单 **服务 → MF833U1 4G 控制台**：
 
 1. **概览与棒子控制 (`overview`)**
    - 顶部实时在线状态、运营商/频段徽章、服务状态与一键「重启服务 / 停止 / 立即查短信 / 一键测试推送」；
    - **4 格 KPI 卡片**：4G 信号格 + RSRP 质量徽章 + RSRQ/SINR、WAN IP/APN/流量、**防限速 TTL (`64/65/128/关闭`) 实时切换**、**R2S 接口模式 (`4G WAN` / `纯短信防偷跑`) 一键切换**；
-   - **完整硬件控制**：网络制式 (`自动 / 仅 4G / 仅 3G`)、数据漫游开关、第二步虚拟光盘隐藏/恢复、USB 设备名称修改、棒子软重启、IMEI/ICCID/PCI/Cell ID/棒子内存与运行时间；
-   - 深色等宽实时日志面板（`logread -e mf833u1-sms`）。
+   - **完整硬件控制**：网络制式 (`自动 / 仅 4G / 仅 3G`)、数据漫游开关、第二步虚拟光盘隐藏/恢复、USB 设备名称修改、棒子软重启、IMEI/ICCID/PCI/Cell ID/棒子内存与运行时间。
 2. **短信收发 (`sms`)**
    - 关键词搜索高亮、全部/机身 NV/SIM 分段筛选、`仅收件箱` 过滤（自动屏蔽发件箱与发送失败记录 `tag 2/3/4`）；
-   - 折叠式写短信面板（中文 Unicode、字数/分段统计、常用查话费/查流量快捷指令）；
+   - 弹窗式写短信（中文 Unicode、字数/分段统计、常用查话费/查流量快捷指令）；
    - 卡片化短信展示：**大号一键复制验证码胶囊**、已推送通道绿色徽章、带确认框的删信操作。
 3. **eSIM 管理 (`esim`)**
    - 面向插在 MF833U1 **Micro-SIM 卡槽**中的实体可写 eSIM 卡（支持 **520eSIM U3/U1、9eSIM、ESTKme** 等标准 GSMA SGP.22 / `EasyEUICC` / `Nekoko` 兼容卡）；
@@ -66,6 +65,8 @@
 4. **转发设置 (`settings`)**
    - 原生 LuCI `form.Map` + UCI 持久化，全局设置拆分为「基础设置 / 过滤与存储」分页；
    - 推送通道网格支持多开 **飞书（HMAC 加签）/ Telegram（Bot Token + 反代/代理）/ Bark（iOS 验证码自动复制 + timeSensitive）/ 钉钉（SEC 加签）/ 通用 Webhook**，带单通道与全通道测试。
+5. **运行日志 (`logs`)**
+   - 独立大屏深色等宽实时日志终端（`logread -e mf833u1-sms`），支持按级别筛选（全部 / 错误 / 警告 / 成功）、关键词搜索高亮、行数切换（`80 / 200 / 500`）、5 秒自动刷新开关、一键复制当前过滤结果与滚动到底部。
 
 ---
 

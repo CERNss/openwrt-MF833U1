@@ -15,7 +15,7 @@
 
 var OBJ = 'luci.mf833u1-sms';
 var STYLE_ID = 'mf833u1-sms-style';
-var STYLE_VER = '2';
+var STYLE_VER = '3';
 
 var stylePromise = null;
 

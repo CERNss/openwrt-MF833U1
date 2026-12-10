@@ -17,7 +17,6 @@ var callSetRoam = mf.declare('set_roam', ['enable']);
 var callSetUsbName = mf.declare('set_usbname', ['name']);
 var callModemReboot = mf.declare('modem_reboot', []);
 var callSetWwanMode = mf.declare('set_wwan_mode', ['mode'], 40);
-var callGetLogs = mf.declare('get_logs', ['lines']);
 
 var NET_SELECT_MAP = {
 	'NETWORK_auto': 'auto',
@@ -78,23 +77,15 @@ function simState(m) {
 	return raw ? [raw, 'muted'] : null;
 }
 
-function logTone(line) {
-	if (/error|fail|exception|traceback|失败|错误|异常/i.test(line)) return 'is-err';
-	if (/warn|retry|timeout|重试|超时|警告/i.test(line)) return 'is-warn';
-	if (/success|成功|已推送|已转发|delivered|forwarded|started|已启动/i.test(line)) return 'is-ok';
-	return null;
-}
-
 return view.extend({
 	handleSaveApply: null,
 	handleSave: null,
 	handleReset: null,
 
 	_busy: 0,
-	_logExpanded: false,
 
 	load: function() {
-		return Promise.all([callStatus(), callGetLogs(80), mf.ensureStyle()]);
+		return Promise.all([callStatus(), mf.ensureStyle()]);
 	},
 
 	/* ---------------- helpers ---------------- */
@@ -505,43 +496,6 @@ return view.extend({
 		]));
 	},
 
-	/* ---------------- Logs ---------------- */
-
-	renderLogText: function(text) {
-		var pre = this._logEl;
-		var atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24;
-		var lines = String(text || '').split('\n').filter(function(l) { return l.trim() !== ''; });
-		if (!lines.length) {
-			dom.content(pre, [el('span', { 'class': 'mf-log-empty' }, '暂无 mf833u1-sms 运行日志')]);
-			return;
-		}
-		dom.content(pre, lines.map(function(line) {
-			var idx = line.indexOf(']: ');
-			var tone = logTone(line);
-			if (idx > 0 && idx < 90) {
-				return el('span', { 'class': 'mf-log-line' + (tone ? ' ' + tone : '') }, [
-					el('span', { 'class': 'mf-log-ts' }, line.substring(0, idx + 2)),
-					line.substring(idx + 2)
-				]);
-			}
-			return el('span', { 'class': 'mf-log-line' + (tone ? ' ' + tone : '') }, line);
-		}));
-		if (atBottom || !this._logPainted)
-			pre.scrollTop = pre.scrollHeight;
-		this._logPainted = true;
-	},
-
-	refreshLogs: function() {
-		var self = this;
-		return callGetLogs(this._logExpanded ? 200 : 80).then(function(res) {
-			if (res && res.ok === false && !res.logs) {
-				self.renderLogText('');
-				return;
-			}
-			self.renderLogText(res && res.logs);
-		});
-	},
-
 	/* ---------------- Actions ---------------- */
 
 	onServiceAction: function(action) {
@@ -562,7 +516,7 @@ return view.extend({
 				mf.notify('已触发立即查短信，新短信将在几秒内推送');
 			else
 				mf.notify('触发失败：' + mf.errText(res, '服务未运行'), 'warning');
-			window.setTimeout(function() { self.refreshLogs(); }, 2500);
+			window.setTimeout(function() { self.refreshNow(true); }, 2500);
 		});
 	},
 
@@ -664,8 +618,7 @@ return view.extend({
 		var self = this;
 		if (this._busy > 0 && !force)
 			return Promise.resolve();
-		return Promise.all([callStatus(), this.refreshLogs()]).then(function(res) {
-			var st = res[0];
+		return callStatus().then(function(st) {
 			if (st && (st.ok !== false || st.service)) {
 				self._data = st;
 			} else if (self._data) {
@@ -681,7 +634,6 @@ return view.extend({
 	},
 
 	render: function(results) {
-		var self = this;
 		var st = results[0] || {};
 		if (st.ok === false && !st.service)
 			st = { modem_online: false, modem_error: mf.errText(st, '状态读取失败'), service: {}, usb_net: {} };
@@ -690,44 +642,17 @@ return view.extend({
 		this._heroEl = el('div', {});
 		this._alertEl = el('div', {});
 		this._kpiEl = el('div', { 'class': 'mf-grid-kpi' });
-		this._ctrlEl = el('div', {});
-		this._idEl = el('div', {});
-		this._logEl = el('pre', { 'class': 'mf-log' });
-
-		var expandBtn = el('button', { 'type': 'button', 'class': 'mf-iconbtn' }, '展开');
-		expandBtn.addEventListener('click', function() {
-			self._logExpanded = !self._logExpanded;
-			self._logEl.classList.toggle('is-expanded', self._logExpanded);
-			expandBtn.textContent = self._logExpanded ? '收起' : '展开';
-			self.refreshLogs();
-		});
-		var refreshBtn = el('button', { 'type': 'button', 'class': 'mf-iconbtn' }, '刷新');
-		refreshBtn.addEventListener('click', function() {
-			refreshBtn.disabled = true;
-			self.refreshLogs().then(function() { refreshBtn.disabled = false; });
-		});
-
-		var logCard = mf.card('运行日志', {
-			icon: '📜',
-			large: true,
-			actions: [
-				el('span', { 'class': 'mf-small mf-muted mf-mono' }, 'logread -e mf833u1-sms'),
-				expandBtn,
-				refreshBtn
-			]
-		}, this._logEl);
+		this._ctrlEl = el('div', { 'class': 'mf-slot' });
+		this._idEl = el('div', { 'class': 'mf-slot' });
 
 		var rootEl = mf.root('mf-overview', [
 			this._heroEl,
 			this._alertEl,
 			this._kpiEl,
-			el('div', { 'class': 'mf-grid-2 mf-mt' }, [this._ctrlEl, this._idEl]),
-			el('div', { 'class': 'mf-mt' }, logCard)
+			el('div', { 'class': 'mf-grid-2 mf-mt' }, [this._ctrlEl, this._idEl])
 		]);
 
 		this.paint();
-		this.renderLogText((results[1] && results[1].logs) || '');
-		window.setTimeout(function() { self._logEl.scrollTop = self._logEl.scrollHeight; }, 60);
 
 		poll.add(L.bind(function() { return this.refreshNow(false); }, this), 10);
 

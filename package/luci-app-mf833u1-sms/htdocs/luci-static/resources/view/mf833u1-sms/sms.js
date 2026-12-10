@@ -2,6 +2,7 @@
 'require view';
 'require poll';
 'require dom';
+'require ui';
 'require view.mf833u1-sms.common as mf';
 
 var el = mf.el;
@@ -79,6 +80,8 @@ return view.extend({
 	_query: '',
 	_res: null,
 	_loading: false,
+	_draftNum: '',
+	_draftText: '',
 
 	load: function() {
 		return Promise.all([callSmsList(this._store, this._inboxOnly, LIMIT), mf.ensureStyle()]).then(function(r) { return r[0]; });
@@ -172,15 +175,16 @@ return view.extend({
 	renderStats: function() {
 		var res = this._res;
 		if (!res || !res.ok)
-			return null;
+			return [];
 		var all = res.messages || [];
 		var unread = all.filter(function(m) { return String(m.tag) === '1'; }).length;
 		var codes = all.filter(function(m) { return !!m.extracted_code; }).length;
-		return [
-			mf.pill('共 ' + all.length + ' 条', 'muted'),
-			unread ? mf.pill('未读 ' + unread, 'info') : null,
-			codes ? mf.pill('验证码 ' + codes, 'violet') : null
-		];
+		var out = [mf.pill('共 ' + all.length + ' 条', 'muted')];
+		if (unread)
+			out.push(mf.pill('未读 ' + unread, 'info'));
+		if (codes)
+			out.push(mf.pill('验证码 ' + codes, 'violet'));
+		return out;
 	},
 
 	paintList: function() {
@@ -231,103 +235,112 @@ return view.extend({
 		});
 	},
 
-	onSend: function() {
+	openComposeModal: function() {
 		var self = this;
-		var num = (this._numInput.value || '').trim();
-		var txt = (this._textInput.value || '').trim();
-		if (!/^\+?[0-9]{3,20}$/.test(num)) {
-			mf.notify('请输入有效的收件人号码（3~20 位数字，可带 +）', 'warning');
-			this._numInput.focus();
-			return Promise.resolve();
-		}
-		if (!txt) {
-			mf.notify('短信内容不能为空', 'warning');
-			this._textInput.focus();
-			return Promise.resolve();
-		}
-		return callSmsSend(num, txt).then(function(res) {
-			if (res && res.ok) {
-				mf.notify('短信已提交发送至 ' + num);
-				self._textInput.value = '';
-				self.updateCounter();
-				return self.reload();
-			}
-			mf.notify('发送失败：' + mf.errText(res), 'danger');
-		});
-	},
-
-	updateCounter: function() {
-		var t = this._textInput.value || '';
-		var segs = smsSegments(t);
-		this._counter.textContent = t.length + ' 字' + (segs ? ' · ' + segs + ' 条短信' : '');
-		this._counter.classList.toggle('is-warn', segs > 1);
-	},
-
-	toggleComposer: function(force) {
-		var open = (force !== undefined) ? force : this._composer.hasAttribute('hidden');
-		if (open) {
-			this._composer.removeAttribute('hidden');
-			this._composeBtn.textContent = '收起';
-			this._numInput.focus();
-		} else {
-			this._composer.setAttribute('hidden', '');
-			this._composeBtn.textContent = '✎ 写短信';
-		}
-	},
-
-	/* ---------------- render ---------------- */
-
-	buildComposer: function() {
-		var self = this;
-		this._numInput = el('input', {
+		var numInput = el('input', {
 			'type': 'tel',
 			'class': 'cbi-input-text mf-input',
+			'value': this._draftNum || '',
 			'placeholder': '收件人号码，例如 10086',
 			'autocomplete': 'off'
 		});
-		this._textInput = el('textarea', {
+		var textInput = el('textarea', {
 			'class': 'cbi-input-textarea mf-textarea',
-			'rows': '3',
+			'rows': '4',
 			'placeholder': '输入短信内容（支持中文）'
 		});
-		this._counter = el('span', { 'class': 'mf-counter' }, '0 字');
-		this._textInput.addEventListener('input', function() { self.updateCounter(); });
-		this._textInput.addEventListener('keydown', function(ev) {
-			if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
-				ev.preventDefault();
-				self._sendBtn.click();
+		textInput.value = this._draftText || '';
+
+		var counter = el('span', { 'class': 'mf-counter' }, '0 字');
+		function updateCounter() {
+			var t = textInput.value || '';
+			var segs = smsSegments(t);
+			counter.textContent = t.length + ' 字' + (segs ? ' · ' + segs + ' 条短信' : '');
+			counter.classList.toggle('is-warn', segs > 1);
+		}
+		updateCounter();
+
+		numInput.addEventListener('input', function() { self._draftNum = numInput.value; });
+		textInput.addEventListener('input', function() {
+			self._draftText = textInput.value;
+			updateCounter();
+		});
+
+		var sendBtn = mf.btn('发送', {
+			kind: 'apply',
+			click: function() {
+				var num = (numInput.value || '').trim();
+				var txt = (textInput.value || '').trim();
+				if (!/^\+?[0-9]{3,20}$/.test(num)) {
+					mf.notify('请输入有效的收件人号码（3~20 位数字，可带 +）', 'warning');
+					numInput.focus();
+					return Promise.resolve();
+				}
+				if (!txt) {
+					mf.notify('短信内容不能为空', 'warning');
+					textInput.focus();
+					return Promise.resolve();
+				}
+				return callSmsSend(num, txt).then(function(res) {
+					if (res && res.ok) {
+						self._draftNum = '';
+						self._draftText = '';
+						ui.hideModal();
+						mf.notify('短信已提交发送至 ' + num);
+						return self.reload();
+					}
+					mf.notify('发送失败：' + mf.errText(res), 'danger');
+				});
 			}
 		});
 
-		this._sendBtn = mf.btn('发送', { kind: 'apply', click: function() { return self.onSend(); } });
+		textInput.addEventListener('keydown', function(ev) {
+			if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
+				ev.preventDefault();
+				sendBtn.click();
+			}
+		});
 
 		var quick = el('div', { 'class': 'mf-chips' }, [el('span', { 'class': 'mf-small mf-muted' }, '常用：')].concat(QUICK.map(function(qk) {
 			var b = el('button', { 'type': 'button', 'class': 'mf-iconbtn' }, qk.label);
 			b.addEventListener('click', function() {
-				self._numInput.value = qk.number;
-				self._textInput.value = qk.text;
-				self.updateCounter();
-				self._textInput.focus();
+				numInput.value = qk.number;
+				textInput.value = qk.text;
+				self._draftNum = qk.number;
+				self._draftText = qk.text;
+				updateCounter();
+				textInput.focus();
 			});
 			return b;
 		})));
 
-		this._composer = mf.card('写短信', {
-			icon: '✎',
-			large: true,
-			cls: 'mf-composer'
-		}, el('div', { 'class': 'mf-stack', 'style': 'gap:10px' }, [
-			el('div', { 'class': 'mf-field', 'style': 'max-width:320px' }, [el('label', {}, '收件人'), this._numInput]),
-			el('div', { 'class': 'mf-field' }, [el('label', {}, '内容'), this._textInput]),
-			quick,
-			el('div', { 'class': 'mf-row-between' }, [
-				el('span', { 'class': 'mf-row' }, [this._counter, el('span', { 'class': 'mf-small mf-muted' }, 'Ctrl/⌘ + Enter 发送')]),
-				this._sendBtn
+		var cancelBtn = el('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral mf-btn' }, '取消');
+		cancelBtn.addEventListener('click', function() { ui.hideModal(); });
+
+		ui.showModal('写短信', [
+			mf.modalWrap([
+				el('div', { 'class': 'mf-modal-body' }, [
+					el('div', { 'class': 'mf-field' }, [el('label', {}, '收件人'), numInput]),
+					el('div', { 'class': 'mf-field' }, [el('label', {}, '内容'), textInput]),
+					quick,
+					el('div', { 'class': 'mf-row-between' }, [
+						counter,
+						el('span', { 'class': 'mf-small mf-muted' }, 'Ctrl/⌘ + Enter 发送')
+					])
+				]),
+				el('div', { 'class': 'right mf-modal-actions' }, [cancelBtn, sendBtn])
 			])
-		]));
-		this._composer.setAttribute('hidden', '');
-		return this._composer;
+		]);
+
+		window.setTimeout(function() {
+			if (numInput.value)
+				textInput.focus();
+			else
+				numInput.focus();
+		}, 30);
 	},
+
+	/* ---------------- render ---------------- */
 
 	render: function(initial) {
 		var self = this;
@@ -362,8 +375,8 @@ return view.extend({
 			return self.reload();
 		}, '仅收件箱');
 
-		this._composeBtn = el('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-apply mf-btn' }, '✎ 写短信');
-		this._composeBtn.addEventListener('click', function() { self.toggleComposer(); });
+		var composeBtn = el('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-apply mf-btn' }, '✎ 写短信');
+		composeBtn.addEventListener('click', function() { self.openComposeModal(); });
 
 		var refreshBtn = mf.btn('刷新', { kind: 'action', click: function() { return self.reload(); } });
 
@@ -379,9 +392,8 @@ return view.extend({
 						this._statsEl
 					])
 				]),
-				el('div', { 'class': 'mf-hero-actions' }, [this._composeBtn])
+				el('div', { 'class': 'mf-hero-actions' }, [composeBtn])
 			]),
-			this.buildComposer(),
 			el('div', { 'class': 'mf-toolbar' }, [
 				el('div', { 'class': 'mf-search' }, [el('span', { 'class': 'mf-search-ico' }, '⌕'), search]),
 				storeSeg,
