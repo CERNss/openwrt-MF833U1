@@ -29,6 +29,8 @@ config global 'main'
 	option include_meta '1'
 	# 自动提取 4~8 位验证码（标题高亮 + Bark 自动复制到剪贴板）
 	option extract_code '1'
+	# HTTP 推送出口线路：auto（系统默认路由）/ wan（仅走宽带）/ wwan4g（强制走 4G 流量卡）/ wan_fallback_4g（宽带优先，失败自动切 4G 兜底）
+	option push_route 'auto'
 
 # ------------------------------------------------------------------
 # 支持同时启用多个推送通道（enabled='1'），各通道独立重试互不阻塞
@@ -81,6 +83,14 @@ config target 'webhook'
 	option url ''
 	option bearer_token ''
 	option proxy ''
+
+config target 'sms_phone'
+	option enabled '0'
+	option type 'sms'
+	# 接收转发短信的手机号（支持多个用逗号分隔；不依赖宽带与流量，自带防自发死循环保护）
+	option phone ''
+	# 转发内容格式：compact（精简省条数，推荐）/ full（完整含元信息）
+	option sms_template 'compact'
 
 # ------------------------------------------------------------------
 # eSIM 管理配置（lpac AT 串口模式，适用于 520eSIM / 9eSIM / ESTKme 等实体 eUICC 卡）

@@ -466,7 +466,7 @@ def handle_sms_delete(params):
 
 
 def handle_test_push(params):
-    uci_cfg, g, _host, _client = _load_ctx()
+    uci_cfg, g, host, client = _load_ctx()
     target_filter = str(params.get("target") or "").strip()
     all_targets = uci_cfg.get("targets", [])
 
@@ -482,6 +482,7 @@ def handle_test_push(params):
     device_name = g.get("device_name") or "MF833U1"
     include_meta = ctl.str_to_bool(g.get("include_meta"), default=True)
     extract_code = ctl.str_to_bool(g.get("extract_code"), default=True)
+    default_route = (g.get("push_route") or "auto").strip().lower()
 
     sample = {
         "uid": f"test:{int(time.time())}",
@@ -499,18 +500,21 @@ def handle_test_push(params):
         tname = t.get("name") or t.get("type") or "unknown"
         ttype = t.get("type") or "generic"
         try:
-            ctl.push_target(
+            detail = ctl.push_target(
                 t,
                 sample,
                 device_name=device_name,
                 include_meta=include_meta,
                 do_extract_code=extract_code,
                 dry_run=False,
+                client=client,
+                default_route=default_route,
+                modem_host=host,
             )
-            results.append({"name": tname, "type": ttype, "ok": True, "error": ""})
+            results.append({"name": tname, "type": ttype, "ok": True, "error": "", "detail": detail or ""})
         except Exception as e:
             all_ok = False
-            results.append({"name": tname, "type": ttype, "ok": False, "error": str(e)})
+            results.append({"name": tname, "type": ttype, "ok": False, "error": str(e), "detail": ""})
 
     return {"ok": all_ok, "tested": len(results), "results": results}
 

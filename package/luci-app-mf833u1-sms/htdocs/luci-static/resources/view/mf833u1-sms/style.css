@@ -829,6 +829,7 @@
 .mf-app .mf-type.t-bark { background: var(--mf-err-soft); color: var(--mf-err-text); }
 .mf-app .mf-type.t-dingtalk { background: rgba(14, 116, 244, .12); color: #1d4ed8; }
 .mf-app .mf-type.t-generic { background: var(--mf-violet-soft); color: var(--mf-violet-text); }
+.mf-app .mf-type.t-sms { background: var(--mf-ok-soft); color: var(--mf-ok-text); }
 :root[data-darkmode="true"] .mf-app .mf-type.t-telegram,
 .dark .mf-app .mf-type.t-telegram { color: #7dd3fc; }
 :root[data-darkmode="true"] .mf-app .mf-type.t-dingtalk,

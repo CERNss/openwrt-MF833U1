@@ -14,12 +14,26 @@ var TYPE_LABELS = {
 	telegram: 'Telegram Bot',
 	bark: 'Bark (iOS)',
 	dingtalk: '钉钉机器人',
-	generic: '通用 Webhook'
+	generic: '通用 Webhook',
+	sms: '短信转发 (手机号)'
+};
+
+var ROUTE_LABELS = {
+	auto: '默认路由',
+	wan: '仅宽带 WAN',
+	wwan4g: '4G 流量卡',
+	wan_fallback_4g: '宽带优先 / 4G 兜底'
 };
 
 function targetSummary(section_id) {
 	var t = uci.get('mf833u1-sms', section_id, 'type') || 'generic';
 	var summary;
+	if (t === 'sms') {
+		var phone = uci.get('mf833u1-sms', section_id, 'phone') || '';
+		var tpl = uci.get('mf833u1-sms', section_id, 'sms_template') || 'compact';
+		summary = phone ? ('→ ' + phone + (tpl === 'full' ? '（完整）' : '（精简）')) : '';
+		return summary;
+	}
 	if (t === 'telegram') {
 		var chat = uci.get('mf833u1-sms', section_id, 'chat_id') || '';
 		var base = uci.get('mf833u1-sms', section_id, 'api_base') || 'https://api.telegram.org';
@@ -32,6 +46,9 @@ function targetSummary(section_id) {
 		var url = uci.get('mf833u1-sms', section_id, 'url') || '';
 		summary = url.length > 48 ? url.slice(0, 48) + '…' : url;
 	}
+	var rt = uci.get('mf833u1-sms', section_id, 'route') || '';
+	if (summary && rt && ROUTE_LABELS[rt])
+		summary += '  [' + ROUTE_LABELS[rt] + ']';
 	return summary;
 }
 
@@ -119,6 +136,14 @@ return view.extend({
 		o.default = '10';
 		o.placeholder = '10';
 
+		o = s.taboption('basic', form.ListValue, 'push_route', 'HTTP 推送出口线路');
+		o.value('auto', '跟随系统默认路由（默认）');
+		o.value('wan', '仅走有线宽带 WAN（严防消耗 4G 流量）');
+		o.value('wwan4g', '强制走 4G 流量卡 (wwan4g)（仅短信模式也可直出）');
+		o.value('wan_fallback_4g', '宽带优先，断网自动切 4G 流量卡兜底');
+		o.default = 'auto';
+		o.description = '控制飞书 / Telegram / Bark / 钉钉 / Webhook 推送走的出口网卡；单通道可在编辑弹窗中单独覆盖。「短信转发 (手机号)」直接经棒子发短信，不走流量。';
+
 		o = s.taboption('basic', form.Flag, 'extract_code', '自动提取 4~8 位验证码');
 		o.rmempty = false;
 		o.default = '1';
@@ -182,6 +207,7 @@ return view.extend({
 		o.value('bark', TYPE_LABELS.bark);
 		o.value('dingtalk', TYPE_LABELS.dingtalk);
 		o.value('generic', TYPE_LABELS.generic);
+		o.value('sms', TYPE_LABELS.sms);
 		o.default = 'feishu';
 		o.rmempty = false;
 		/* Cells are wrapped in their own .mf-app so styling never leaks into the native form */
@@ -283,10 +309,43 @@ return view.extend({
 		o.depends('type', 'generic');
 		o.description = '可选。将以 Authorization: Bearer <token> 发送。';
 
+		o = s.option(form.Value, 'phone', '目标手机号');
+		o.modalonly = true;
+		o.depends('type', 'sms');
+		o.placeholder = '13800138000（多个可用逗号分隔）';
+		o.description = '收到短信后直接由 MF833U1 发送短信转发至此号码，无需宽带与流量（会产生运营商短信费；内置防自发循环保护）。';
+
+		o = s.option(form.ListValue, 'sms_template', '短信转发格式');
+		o.modalonly = true;
+		o.depends('type', 'sms');
+		o.value('compact', '精简模式（尽量压在 1 条短信内，推荐）');
+		o.value('full', '完整模式（含发件时间与存储位置）');
+		o.default = 'compact';
+
+		o = s.option(form.ListValue, 'route', '出口线路');
+		o.modalonly = true;
+		o.depends('type', 'feishu');
+		o.depends('type', 'telegram');
+		o.depends('type', 'bark');
+		o.depends('type', 'dingtalk');
+		o.depends('type', 'generic');
+		o.value('', '跟随全局设置');
+		o.value('auto', '跟随系统默认路由');
+		o.value('wan', '仅走有线宽带 WAN');
+		o.value('wwan4g', '强制走 4G 流量卡 (wwan4g)');
+		o.value('wan_fallback_4g', '宽带优先，断网自动切 4G 兜底');
+		o.default = '';
+		o.description = '可单独为该通道指定出口网卡；即使首页处于「仅短信防偷跑」模式，选择 4G 流量卡也能仅让推送本身走 4G 发出。';
+
 		o = s.option(form.Value, 'proxy', '代理地址 (Proxy)');
 		o.modalonly = true;
+		o.depends('type', 'feishu');
+		o.depends('type', 'telegram');
+		o.depends('type', 'bark');
+		o.depends('type', 'dingtalk');
+		o.depends('type', 'generic');
 		o.placeholder = 'http://127.0.0.1:7890 或 socks5h://127.0.0.1:1080';
-		o.description = '可选。若 R2S 已开透明代理留空即可；SOCKS 代理自动走 curl。';
+		o.description = '可选。若 R2S 已开透明代理留空即可；SOCKS 代理自动走 curl（强制走 4G 流量卡时将忽略 127.0.0.1 本地代理）。';
 
 		/* Only the header lives inside .mf-app; the native LuCI Map stays outside
 		 * so none of the dashboard CSS can affect form widgets. */

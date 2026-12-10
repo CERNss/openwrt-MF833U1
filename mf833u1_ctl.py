@@ -14,6 +14,8 @@ import json
 import os
 import re
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import time
@@ -321,8 +323,352 @@ class MF833U1Client:
         return self.post({"goformId": "SET_BEARER_PREFERENCE", "BearerPreference": pref})
 
 
-def http_request(url, method="POST", headers=None, body_bytes=None, timeout=12, proxy=""):
-    """HTTP(S) request using stdlib urllib, falling back to curl for socks proxy or missing OpenSSL."""
+def _ubus_iface_status(name):
+    try:
+        proc = subprocess.run(
+            ["ubus", "call", f"network.interface.{name}", "status"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return json.loads(proc.stdout)
+    except Exception:
+        pass
+    return {}
+
+
+def _dev_ipv4(dev):
+    if not dev:
+        return ""
+    try:
+        proc = subprocess.run(
+            ["ip", "-4", "-o", "addr", "show", "dev", dev],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        m = re.search(r"\binet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)", proc.stdout or "")
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return ""
+
+
+def _detect_wwan4g_info(modem_host="192.168.0.1"):
+    st = _ubus_iface_status("wwan4g")
+    if st.get("up"):
+        dev = st.get("l3_device") or st.get("device") or ""
+        addrs = st.get("ipv4-address") or []
+        ip = addrs[0].get("address") if addrs and isinstance(addrs[0], dict) else _dev_ipv4(dev)
+        gw = ""
+        for rt in st.get("route") or []:
+            if isinstance(rt, dict) and rt.get("target") == "0.0.0.0" and rt.get("nexthop"):
+                gw = rt["nexthop"]
+                break
+        if not gw:
+            gw = modem_host or "192.168.0.1"
+        dns = [d for d in (st.get("dns-server") or []) if isinstance(d, str) and "." in d]
+        if gw and gw not in dns:
+            dns.append(gw)
+        if dev and ip:
+            return {"dev": dev, "ip": ip, "gw": gw, "dns": dns}
+
+    # Fallback: scan sysfs for ZTE 19d2 USB NIC
+    sys_net = "/sys/class/net"
+    if os.path.isdir(sys_net):
+        for name in sorted(os.listdir(sys_net)):
+            dev_dir = os.path.join(sys_net, name, "device")
+            if not os.path.isdir(dev_dir):
+                continue
+            for rel in ("..", "../.."):
+                vid_path = os.path.join(dev_dir, rel, "idVendor")
+                if os.path.isfile(vid_path):
+                    try:
+                        if open(vid_path, "r", encoding="utf-8").read().strip().lower() == "19d2":
+                            ip = _dev_ipv4(name)
+                            if ip:
+                                gw = modem_host or "192.168.0.1"
+                                return {"dev": name, "ip": ip, "gw": gw, "dns": [gw]}
+                    except Exception:
+                        pass
+    return None
+
+
+def _detect_wired_wan_info(wwan_dev=""):
+    st = _ubus_iface_status("wan")
+    if st.get("up"):
+        dev = st.get("l3_device") or st.get("device") or ""
+        if dev and dev != wwan_dev:
+            addrs = st.get("ipv4-address") or []
+            ip = addrs[0].get("address") if addrs and isinstance(addrs[0], dict) else _dev_ipv4(dev)
+            gw = ""
+            for rt in st.get("route") or []:
+                if isinstance(rt, dict) and rt.get("target") == "0.0.0.0" and rt.get("nexthop"):
+                    gw = rt["nexthop"]
+                    break
+            dns = [d for d in (st.get("dns-server") or []) if isinstance(d, str) and "." in d]
+            if ip:
+                return {"dev": dev, "ip": ip, "gw": gw, "dns": dns}
+
+    # Fallback: any default route in main table that is not wwan4g
+    try:
+        proc = subprocess.run(["ip", "-4", "route", "show", "default"], capture_output=True, text=True, timeout=3)
+        for line in (proc.stdout or "").splitlines():
+            m_dev = re.search(r"\bdev\s+(\S+)", line)
+            if not m_dev:
+                continue
+            dev = m_dev.group(1)
+            if wwan_dev and dev == wwan_dev:
+                continue
+            m_gw = re.search(r"\bvia\s+(\d+\.\d+\.\d+\.\d+)", line)
+            m_src = re.search(r"\bsrc\s+(\d+\.\d+\.\d+\.\d+)", line)
+            ip = m_src.group(1) if m_src else _dev_ipv4(dev)
+            if ip:
+                return {"dev": dev, "ip": ip, "gw": m_gw.group(1) if m_gw else "", "dns": []}
+    except Exception:
+        pass
+    return None
+
+
+def _ensure_policy_table(table_id, prio, dev, ip, gw):
+    """Ensure source-based policy route exists for `ip` so `--interface <ip>` works even in --sms-only mode."""
+    if not dev or not ip:
+        return
+    try:
+        if gw:
+            cmd = ["ip", "route", "replace", "default", "via", gw, "dev", dev, "src", ip, "table", str(table_id)]
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
+            if p.returncode != 0:
+                subprocess.run(
+                    ["ip", "route", "replace", "default", "via", gw, "dev", dev, "onlink", "table", str(table_id)],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                )
+        else:
+            subprocess.run(
+                ["ip", "route", "replace", "default", "dev", dev, "table", str(table_id)],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+
+        rules = subprocess.run(["ip", "rule", "show"], capture_output=True, text=True, timeout=3).stdout or ""
+        want_pat = re.compile(rf"^\s*{prio}:\s+from\s+{re.escape(ip)}\s+lookup\s+{table_id}\b", re.M)
+        if not want_pat.search(rules):
+            subprocess.run(["ip", "rule", "del", "pref", str(prio)], capture_output=True, timeout=3)
+            subprocess.run(
+                ["ip", "rule", "add", "pref", str(prio), "from", f"{ip}/32", "lookup", str(table_id)],
+                capture_output=True,
+                timeout=3,
+            )
+    except Exception as e:
+        log_warn(f"Policy route setup for {dev} (table {table_id}) warning: {e}")
+
+
+def _dns_query_a(hostname, dns_server, bind_ip="", timeout=3.0):
+    """Minimal pure-Python UDP DNS A-record query (zero external dependencies)."""
+    if not hostname:
+        return ""
+    try:
+        socket.inet_aton(hostname)
+        return hostname
+    except OSError:
+        pass
+
+    txid = (int(time.time() * 1000) ^ os.getpid()) & 0xFFFF
+    qname = b"".join(bytes([len(p)]) + p.encode("ascii") for p in hostname.strip(".").split(".") if p) + b"\x00"
+    pkt = struct.pack("!HHHHHH", txid, 0x0100, 1, 0, 0, 0) + qname + struct.pack("!HH", 1, 1)
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.settimeout(timeout)
+        if bind_ip:
+            try:
+                sock.bind((bind_ip, 0))
+            except OSError:
+                pass
+        sock.sendto(pkt, (dns_server, 53))
+        resp, _ = sock.recvfrom(2048)
+    finally:
+        sock.close()
+
+    if len(resp) < 12 or struct.unpack("!H", resp[:2])[0] != txid:
+        return ""
+    qdcount, ancount = struct.unpack("!HH", resp[4:8])
+    off = 12
+
+    def _skip_name(buf, pos):
+        jumps = 0
+        while pos < len(buf) and jumps < 16:
+            ln = buf[pos]
+            if ln == 0:
+                return pos + 1
+            if (ln & 0xC0) == 0xC0:
+                return pos + 2
+            pos += 1 + ln
+            jumps += 1
+        return pos
+
+    for _ in range(qdcount):
+        off = _skip_name(resp, off) + 4
+
+    for _ in range(ancount):
+        if off >= len(resp):
+            break
+        off = _skip_name(resp, off)
+        if off + 10 > len(resp):
+            break
+        rtype, rclass, _ttl, rdlen = struct.unpack("!HHIH", resp[off : off + 10])
+        off += 10
+        if off + rdlen > len(resp):
+            break
+        if rtype == 1 and rclass == 1 and rdlen == 4:
+            return socket.inet_ntoa(resp[off : off + 4])
+        off += rdlen
+    return ""
+
+
+def _resolve_via_uplink(hostname, uplink):
+    if not hostname:
+        return ""
+    try:
+        socket.inet_aton(hostname)
+        return hostname
+    except OSError:
+        pass
+    servers = list(uplink.get("dns") or [])
+    for pub in ("223.5.5.5", "119.29.29.29", "1.1.1.1"):
+        if pub not in servers:
+            servers.append(pub)
+    bind_ip = uplink.get("ip") or ""
+    for srv in servers:
+        try:
+            # Querying modem's own local DNS (gw) doesn't need policy-bound source,
+            # while public DNS servers must bind to uplink ip so they exit via the policy table.
+            use_bind = "" if srv == uplink.get("gw") else bind_ip
+            ip = _dns_query_a(hostname, srv, bind_ip=use_bind, timeout=2.5)
+            if ip:
+                return ip
+        except Exception:
+            continue
+    return ""
+
+
+def _is_loopback_proxy(proxy):
+    if not proxy:
+        return False
+    try:
+        host = (urllib.parse.urlsplit(proxy).hostname or "").lower()
+        return host in ("127.0.0.1", "localhost", "::1")
+    except Exception:
+        return False
+
+
+def _curl_request(url, method="POST", headers=None, body_bytes=None, timeout=12, proxy="", interface="", resolve_entry=""):
+    cmd = ["curl", "-sS", "-m", str(timeout), "-X", method, "-w", "\n%{http_code}"]
+    if interface:
+        cmd += ["--interface", interface]
+    if resolve_entry:
+        cmd += ["--resolve", resolve_entry]
+    if proxy:
+        cmd += ["-x", proxy]
+    for k, v in (headers or {}).items():
+        cmd += ["-H", f"{k}: {v}"]
+    if body_bytes is not None:
+        cmd += ["--data-binary", "@-"]
+    cmd.append(url)
+    proc = subprocess.run(cmd, input=body_bytes, capture_output=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"curl failed ({proc.returncode}): {proc.stderr.decode('utf-8', errors='replace').strip()}")
+    out = proc.stdout.decode("utf-8", errors="replace")
+    body_str, _, code_str = out.rpartition("\n")
+    status = int(code_str.strip()) if code_str.strip().isdigit() else 0
+    if status < 200 or status >= 300:
+        raise RuntimeError(f"HTTP {status}: {body_str[:300]}")
+    return status, body_str
+
+
+def _http_via_uplink(url, method, headers, body_bytes, timeout, proxy, uplink, table_id, prio):
+    _ensure_policy_table(table_id, prio, uplink["dev"], uplink["ip"], uplink.get("gw") or "")
+    eff_proxy = "" if _is_loopback_proxy(proxy) else proxy
+    resolve_entry = ""
+    if not eff_proxy:
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname or ""
+        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+        resolved = _resolve_via_uplink(host, uplink)
+        if resolved and resolved != host:
+            resolve_entry = f"{host}:{port}:{resolved}"
+    return _curl_request(
+        url,
+        method=method,
+        headers=headers,
+        body_bytes=body_bytes,
+        timeout=timeout,
+        proxy=eff_proxy,
+        interface=uplink["ip"],
+        resolve_entry=resolve_entry,
+    )
+
+
+def http_request(url, method="POST", headers=None, body_bytes=None, timeout=12, proxy="", route="auto", modem_host="192.168.0.1"):
+    """HTTP(S) request supporting system default route, wired WAN only, 4G wwan4g only, or WAN->4G failover."""
+    headers = dict(headers or {})
+    route = (route or "auto").strip().lower()
+
+    if route == "wwan4g":
+        wwan = _detect_wwan4g_info(modem_host)
+        if not wwan:
+            raise RuntimeError("4G 流量卡接口 (wwan4g) 未就绪，无法通过 4G 推送")
+        st, body = _http_via_uplink(url, method, headers, body_bytes, timeout, proxy, wwan, table_id=183, prio=18300)
+        return st, body, f"经 4G 流量卡 ({wwan['dev']})"
+
+    if route == "wan":
+        wwan = _detect_wwan4g_info(modem_host)
+        wan = _detect_wired_wan_info(wwan["dev"] if wwan else "")
+        if not wan:
+            raise RuntimeError("有线宽带 (WAN) 未联网，已阻止通过 4G 流量卡推送")
+        if _is_loopback_proxy(proxy):
+            # When using local loopback proxy, allow normal request only because wired WAN is verified up
+            st, body = _http_default(url, method, headers, body_bytes, timeout, proxy)
+        else:
+            st, body = _http_via_uplink(url, method, headers, body_bytes, timeout, proxy, wan, table_id=184, prio=18400)
+        return st, body, f"经有线宽带 ({wan['dev']})"
+
+    if route == "wan_fallback_4g":
+        wwan = _detect_wwan4g_info(modem_host)
+        wan = _detect_wired_wan_info(wwan["dev"] if wwan else "")
+        wan_err = ""
+        if wan:
+            try:
+                if _is_loopback_proxy(proxy):
+                    st, body = _http_default(url, method, headers, body_bytes, timeout, proxy)
+                else:
+                    st, body = _http_via_uplink(url, method, headers, body_bytes, timeout, proxy, wan, table_id=184, prio=18400)
+                return st, body, f"经有线宽带 ({wan['dev']})"
+            except Exception as e:
+                wan_err = str(e)
+                log_warn(f"Wired WAN ({wan['dev']}) push failed, falling back to 4G wwan4g: {wan_err}")
+        else:
+            wan_err = "有线宽带未联网"
+
+        if not wwan:
+            raise RuntimeError(f"宽带失败 ({wan_err})，且 4G 流量卡接口 (wwan4g) 未就绪")
+        try:
+            st, body = _http_via_uplink(url, method, headers, body_bytes, timeout, proxy, wwan, table_id=183, prio=18300)
+            return st, body, f"宽带不可用，已自动经 4G 流量卡 ({wwan['dev']}) 送达"
+        except Exception as e4:
+            raise RuntimeError(f"宽带失败 ({wan_err})；4G 兜底失败 ({e4})") from e4
+
+    st, body = _http_default(url, method, headers, body_bytes, timeout, proxy)
+    return st, body, ""
+
+
+def _http_default(url, method="POST", headers=None, body_bytes=None, timeout=12, proxy=""):
+    """Default system-route HTTP(S) request using stdlib urllib, falling back to curl for socks or missing SSL."""
     headers = dict(headers or {})
     use_curl = bool(
         (proxy and proxy.lower().startswith("socks"))
@@ -330,23 +676,7 @@ def http_request(url, method="POST", headers=None, body_bytes=None, timeout=12, 
     )
 
     if use_curl:
-        cmd = ["curl", "-sS", "-m", str(timeout), "-X", method, "-w", "\n%{http_code}"]
-        if proxy:
-            cmd += ["-x", proxy]
-        for k, v in headers.items():
-            cmd += ["-H", f"{k}: {v}"]
-        if body_bytes is not None:
-            cmd += ["--data-binary", "@-"]
-        cmd.append(url)
-        proc = subprocess.run(cmd, input=body_bytes, capture_output=True)
-        if proc.returncode != 0:
-            raise RuntimeError(f"curl failed ({proc.returncode}): {proc.stderr.decode('utf-8', errors='replace').strip()}")
-        out = proc.stdout.decode("utf-8", errors="replace")
-        body_str, _, code_str = out.rpartition("\n")
-        status = int(code_str.strip()) if code_str.strip().isdigit() else 0
-        if status < 200 or status >= 300:
-            raise RuntimeError(f"HTTP {status}: {body_str[:300]}")
-        return status, body_str
+        return _curl_request(url, method=method, headers=headers, body_bytes=body_bytes, timeout=timeout, proxy=proxy)
 
     if proxy:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
@@ -385,16 +715,89 @@ def _build_message_parts(msg, device_name="MF833U1", include_meta=True, do_extra
     return title, body, code
 
 
-def push_target(target, msg, device_name="MF833U1", include_meta=True, do_extract_code=True, dry_run=False):
+def _normalize_phone(number):
+    s = re.sub(r"[\s\-()]+", "", str(number or "").strip())
+    if s.startswith("+86"):
+        return s[3:]
+    if s.startswith("0086"):
+        return s[4:]
+    return s
+
+
+def _parse_phone_list(raw):
+    parts = [p.strip() for p in re.split(r"[,;，\s]+", str(raw or "").strip()) if p.strip()]
+    valid = []
+    for p in parts:
+        if not re.match(r"^\+?[0-9]{3,20}$", p):
+            raise ValueError(f"目标手机号格式无效: '{p}'（应为 3~20 位数字，可带 +）")
+        if p not in valid:
+            valid.append(p)
+    return valid
+
+
+def push_target(
+    target,
+    msg,
+    device_name="MF833U1",
+    include_meta=True,
+    do_extract_code=True,
+    dry_run=False,
+    client=None,
+    default_route="auto",
+    modem_host="192.168.0.1",
+):
     wtype = (target.get("type") or "generic").strip().lower()
     tname = target.get("name") or wtype
     proxy = (target.get("proxy") or "").strip()
     timeout = int(target.get("timeout") or 12)
+    route = (target.get("route") or "").strip() or (default_route or "auto").strip()
     title, body_text, code = _build_message_parts(msg, device_name, include_meta, do_extract_code)
 
     if dry_run:
-        log_info(f"[DRY-RUN -> {tname} ({wtype})] {title}\n{body_text}\n---")
-        return
+        log_info(f"[DRY-RUN -> {tname} ({wtype}, route={route})] {title}\n{body_text}\n---")
+        return "dry-run"
+
+    if wtype == "sms":
+        phones = _parse_phone_list(target.get("phone") or target.get("number") or "")
+        if not phones:
+            raise ValueError(f"target '{tname}': 未填写目标手机号")
+
+        is_test = str(msg.get("uid") or "").startswith("test:")
+        sender = str(msg.get("number") or "").strip()
+        raw_content = str(msg.get("content") or "")
+        prefix = f"[{device_name}]"
+
+        if not is_test and raw_content.lstrip().startswith(prefix):
+            log_info(f"Skip SMS loop for '{tname}': message already carries prefix '{prefix}'")
+            return "跳过转发（防短信循环：内容含本机转发前缀）"
+
+        dests = phones
+        if not is_test and sender:
+            norm_sender = _normalize_phone(sender)
+            dests = [p for p in phones if _normalize_phone(p) != norm_sender]
+            if not dests:
+                log_info(f"Skip SMS loop for '{tname}': sender {sender} matches target phone")
+                return "跳过转发（防短信循环：收件人与发件人相同）"
+
+        tpl = (target.get("sms_template") or "compact").strip().lower()
+        if tpl == "full":
+            sms_text = f"{title}\n{body_text}"
+        else:
+            compact_body = re.sub(r"\s+", " ", raw_content).strip()
+            if code:
+                sms_text = f"{prefix} 码:{code} 来自:{sender or '未知'} {compact_body}"
+            else:
+                sms_text = f"{prefix} 来自:{sender or '未知'} {compact_body}"
+
+        cli = client or MF833U1Client(host=modem_host or "192.168.0.1", timeout=max(8, timeout))
+        sent_to = []
+        for dest in dests:
+            resp = cli.send_sms(dest, sms_text)
+            rval = str((resp or {}).get("result", "")).lower()
+            if rval and rval not in ("success", "0", "ok", "true"):
+                raise RuntimeError(f"短信发送至 {dest} 失败: 棒子返回 {resp}")
+            sent_to.append(dest)
+        return f"已通过棒子提交短信至 {', '.join(sent_to)}"
 
     if wtype == "feishu":
         url = (target.get("url") or "").strip()
@@ -410,13 +813,15 @@ def push_target(target, msg, device_name="MF833U1", include_meta=True, do_extrac
             ).decode("utf-8")
             payload["timestamp"] = ts
             payload["sign"] = sign
-        _, resp_txt = http_request(
+        _, resp_txt, route_note = http_request(
             url,
             method="POST",
             headers={"Content-Type": "application/json"},
             body_bytes=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             timeout=timeout,
             proxy=proxy,
+            route=route,
+            modem_host=modem_host,
         )
         try:
             rj = json.loads(resp_txt)
@@ -424,6 +829,7 @@ def push_target(target, msg, device_name="MF833U1", include_meta=True, do_extrac
                 raise RuntimeError(f"Feishu API error: {resp_txt[:300]}")
         except json.JSONDecodeError:
             pass
+        return route_note
 
     elif wtype == "dingtalk":
         url = (target.get("url") or "").strip()
@@ -441,13 +847,15 @@ def push_target(target, msg, device_name="MF833U1", include_meta=True, do_extrac
             sep = "&" if "?" in url else "?"
             url = f"{url}{sep}timestamp={ts_ms}&sign={sign}"
         payload = {"msgtype": "text", "text": {"content": f"{title}\n{body_text}"}}
-        _, resp_txt = http_request(
+        _, resp_txt, route_note = http_request(
             url,
             method="POST",
             headers={"Content-Type": "application/json"},
             body_bytes=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             timeout=timeout,
             proxy=proxy,
+            route=route,
+            modem_host=modem_host,
         )
         try:
             rj = json.loads(resp_txt)
@@ -455,6 +863,7 @@ def push_target(target, msg, device_name="MF833U1", include_meta=True, do_extrac
                 raise RuntimeError(f"DingTalk API error: {resp_txt[:300]}")
         except json.JSONDecodeError:
             pass
+        return route_note
 
     elif wtype == "telegram":
         bot_token = (target.get("bot_token") or "").strip()
@@ -469,13 +878,15 @@ def push_target(target, msg, device_name="MF833U1", include_meta=True, do_extrac
                 "text": f"{title}\n{body_text}",
                 "disable_web_page_preview": True,
             }
-            _, resp_txt = http_request(
+            _, resp_txt, route_note = http_request(
                 endpoint,
                 method="POST",
                 headers={"Content-Type": "application/json"},
                 body_bytes=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                 timeout=timeout,
                 proxy=proxy,
+                route=route,
+                modem_host=modem_host,
             )
         elif url:
             parsed = urllib.parse.urlsplit(url)
@@ -487,13 +898,15 @@ def push_target(target, msg, device_name="MF833U1", include_meta=True, do_extrac
             }
             if "chat_id" in qs:
                 payload["chat_id"] = qs["chat_id"]
-            _, resp_txt = http_request(
+            _, resp_txt, route_note = http_request(
                 endpoint,
                 method="POST",
                 headers={"Content-Type": "application/json"},
                 body_bytes=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                 timeout=timeout,
                 proxy=proxy,
+                route=route,
+                modem_host=modem_host,
             )
         else:
             raise ValueError(f"target '{tname}': require bot_token+chat_id or url")
@@ -504,6 +917,7 @@ def push_target(target, msg, device_name="MF833U1", include_meta=True, do_extrac
                 raise RuntimeError(f"Telegram API error: {resp_txt[:300]}")
         except json.JSONDecodeError:
             pass
+        return route_note
 
     elif wtype == "bark":
         url = (target.get("url") or "").strip()
@@ -528,13 +942,15 @@ def push_target(target, msg, device_name="MF833U1", include_meta=True, do_extrac
             payload["copy"] = code
             if str_to_bool(target.get("auto_copy"), default=True):
                 payload["autoCopy"] = "1"
-        _, resp_txt = http_request(
+        _, resp_txt, route_note = http_request(
             url,
             method="POST",
             headers={"Content-Type": "application/json"},
             body_bytes=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             timeout=timeout,
             proxy=proxy,
+            route=route,
+            modem_host=modem_host,
         )
         try:
             rj = json.loads(resp_txt)
@@ -542,6 +958,7 @@ def push_target(target, msg, device_name="MF833U1", include_meta=True, do_extrac
                 raise RuntimeError(f"Bark API error: {resp_txt[:300]}")
         except json.JSONDecodeError:
             pass
+        return route_note
 
     else:
         url = (target.get("url") or "").strip()
@@ -554,14 +971,17 @@ def push_target(target, msg, device_name="MF833U1", include_meta=True, do_extrac
         payload["device"] = device_name
         payload["title"] = title
         payload["code"] = code
-        http_request(
+        _, _, route_note = http_request(
             url,
             method="POST",
             headers=headers,
             body_bytes=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             timeout=timeout,
             proxy=proxy,
+            route=route,
+            modem_host=modem_host,
         )
+        return route_note
 
 
 class SeenStore:
@@ -644,6 +1064,7 @@ def resolve_forward_config(args, uci_cfg):
     include_meta = str_to_bool(g.get("include_meta"), default=True)
     do_extract_code = str_to_bool(g.get("extract_code"), default=True)
     concat_wait = int(g.get("concat_wait") or 30)
+    push_route = (g.get("push_route") or "auto").strip().lower()
 
     targets = []
     if args.webhook_url:
@@ -673,6 +1094,7 @@ def resolve_forward_config(args, uci_cfg):
         "include_meta": include_meta,
         "extract_code": do_extract_code,
         "concat_wait": concat_wait,
+        "push_route": push_route,
         "targets": targets,
     }
 
@@ -694,7 +1116,7 @@ def run_forwarder(cfg, dry_run=False, once=False, force_skip_existing=False):
     log_info(
         f"Started: host={cfg['host']} interval={cfg['interval']}s store={cfg['store']} "
         f"inbox_only={cfg['inbox_only']} auto_delete={cfg['auto_delete']} "
-        f"targets={target_names or ['dry-run']} state={cfg['state_file']}"
+        f"route={cfg.get('push_route', 'auto')} targets={target_names or ['dry-run']} state={cfg['state_file']}"
     )
 
     concat_first_seen = {}
@@ -759,16 +1181,20 @@ def run_forwarder(cfg, dry_run=False, once=False, force_skip_existing=False):
                     for t in pending:
                         tname = t.get("name") or t.get("type")
                         try:
-                            push_target(
+                            detail = push_target(
                                 t,
                                 m,
                                 device_name=cfg["device_name"],
                                 include_meta=cfg["include_meta"],
                                 do_extract_code=cfg["extract_code"],
                                 dry_run=dry_run,
+                                client=client,
+                                default_route=cfg.get("push_route", "auto"),
+                                modem_host=cfg["host"],
                             )
                             succeeded.append(tname)
-                            log_info(f"Forwarded SMS {uid} from {m.get('number')} -> {tname}")
+                            extra = f" ({detail})" if detail else ""
+                            log_info(f"Forwarded SMS {uid} from {m.get('number')} -> {tname}{extra}")
                         except Exception as pe:
                             log_warn(f"Push to '{tname}' failed for {uid}: {pe}")
 
@@ -821,19 +1247,24 @@ def run_test_push(cfg, target_filter=None, dry_run=False):
         "content": "【MF833U1 测试】您的短信转发通道测试成功，测试验证码 833100（来自 OpenWrt R2S）。",
     }
 
+    client = MF833U1Client(host=cfg["host"], timeout=cfg["timeout"])
     failures = 0
     for t in targets:
         tname = t.get("name") or t.get("type")
         try:
-            push_target(
+            detail = push_target(
                 t,
                 sample,
                 device_name=cfg["device_name"],
                 include_meta=cfg["include_meta"],
                 do_extract_code=cfg["extract_code"],
                 dry_run=dry_run,
+                client=client,
+                default_route=cfg.get("push_route", "auto"),
+                modem_host=cfg["host"],
             )
-            print(f"[OK]   {tname} ({t.get('type')})")
+            extra = f" — {detail}" if detail else ""
+            print(f"[OK]   {tname} ({t.get('type')}){extra}")
         except Exception as e:
             failures += 1
             print(f"[FAIL] {tname} ({t.get('type')}): {e}", file=sys.stderr)

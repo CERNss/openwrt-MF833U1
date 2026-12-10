@@ -15,7 +15,7 @@
 
 var OBJ = 'luci.mf833u1-sms';
 var STYLE_ID = 'mf833u1-sms-style';
-var STYLE_VER = '4';
+var STYLE_VER = '5';
 
 var stylePromise = null;
 
@@ -494,7 +494,9 @@ function showPushResults(title, res) {
 					el('b', {}, str(r.name, '未命名')),
 					typeBadge(r.type)
 				]),
-				r.error ? el('div', { 'class': 'mf-small mf-tone-err mf-break', 'style': 'margin-top:2px' }, r.error) : el('div', { 'class': 'mf-small mf-muted' }, '已送达，请在对应客户端查看测试消息')
+				r.error
+					? el('div', { 'class': 'mf-small mf-tone-err mf-break', 'style': 'margin-top:2px' }, r.error)
+					: el('div', { 'class': 'mf-small mf-muted' }, r.detail ? ('已送达 · ' + r.detail) : '已送达，请在对应客户端查看测试消息')
 			])
 		]);
 	});
@@ -510,7 +512,8 @@ var TYPE_LABELS = {
 	telegram: 'Telegram',
 	bark: 'Bark',
 	dingtalk: '钉钉',
-	generic: 'Webhook'
+	generic: 'Webhook',
+	sms: '短信转发'
 };
 
 function typeBadge(type) {
