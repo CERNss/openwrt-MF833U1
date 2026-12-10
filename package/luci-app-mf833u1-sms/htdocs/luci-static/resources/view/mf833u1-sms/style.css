@@ -309,6 +309,8 @@
 .mf-app .mf-seg {
 	display: inline-flex;
 	flex-wrap: wrap;
+	align-self: flex-start;
+	max-width: 100%;
 	padding: 3px;
 	gap: 2px;
 	border-radius: 10px;
@@ -335,10 +337,19 @@
 	padding: 6px 12px;
 	border-radius: 7px;
 	cursor: pointer;
+	text-align: center;
+	white-space: nowrap;
 	text-transform: none;
 	text-shadow: none;
 	opacity: .78;
 	transition: background-color .15s, opacity .15s, color .15s;
+}
+.mf-app .mf-kpi > .mf-seg {
+	align-self: stretch;
+	width: 100%;
+}
+.mf-app .mf-kpi > .mf-seg > .mf-seg-btn {
+	flex: 1 1 auto;
 }
 .mf-app .mf-seg > .mf-seg-btn:hover { opacity: 1; background: var(--mf-surface-2); }
 .mf-app .mf-seg > .mf-seg-btn.is-active {
