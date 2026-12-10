@@ -480,6 +480,16 @@ return view.extend({
 			];
 		}
 		var sim = simState(m);
+		var domStat = String(m.domain_stat || '').toUpperCase();
+		var domNode = null;
+		if (domStat === 'PS_ONLY')
+			domNode = mf.pill('PS_ONLY（仅数据，无短信域）', 'warn');
+		else if (domStat === 'CS_PS')
+			domNode = mf.pill('CS_PS（数据 + 短信）', 'ok');
+		else if (domStat === 'CS_ONLY')
+			domNode = mf.pill('CS_ONLY（仅短信/语音）', 'info');
+		else if (domStat)
+			domNode = mf.pill(domStat, 'muted');
 
 		return mf.card('硬件信息', { icon: '🔖', large: true }, mf.kv([
 			['型号 / 固件', [mf.str(m.model_name, 'ZTE MF833U1'), m.wa_inner_version ? el('span', { 'class': 'mf-muted mf-small' }, m.wa_inner_version) : null]],
@@ -488,6 +498,7 @@ return view.extend({
 			['ICCID', m.iccid ? [el('span', { 'class': 'mf-mono mf-break' }, m.iccid), mf.copyBtn(m.iccid)] : null],
 			m.msisdn ? ['本机号码', [el('span', { 'class': 'mf-mono' }, m.msisdn), mf.copyBtn(m.msisdn)]] : null,
 			['SIM 状态', sim ? mf.pill(sim[0], sim[1]) : null],
+			domNode ? ['网络服务域', domNode] : null,
 			['PCI / Cell ID', (m.lte_pci || m.cell_id) ? el('span', { 'class': 'mf-mono' }, mf.str(m.lte_pci, '—') + ' / ' + mf.str(m.cell_id, '—')) : null],
 			['棒子内存', memNode || (modd ? null : el('span', { 'class': 'mf-muted' }, ':8088 助手未响应'))],
 			['运行时间', modd ? mf.formatUptime(modd.uptime_sec) : null],
@@ -592,15 +603,25 @@ return view.extend({
 
 	paint: function() {
 		var d = this._data || {};
+		var m = d.modem || {};
 		var offline = !d.modem_online;
+		var banners = [];
 
 		dom.content(this._heroEl, this.renderHero(d));
-		dom.content(this._alertEl, offline
-			? mf.banner('warn', '无法连接 MF833U1（' + mf.str(d.host, '192.168.0.1') + '）',
-				mf.str(d.modem_error, '请检查棒子是否插在 R2S USB 口、wwan4g 接口是否已获取 192.168.0.x 地址，且 R2S LAN 网段不是 192.168.0.x。'))
-			: (d.modem_online && !mf.isObj((d.modem || {}).modd)
-				? mf.banner('info', '未检测到棒子 :8088 魔改助手', 'TTL、虚拟光盘、USB 设备名与重启功能依赖棒子上的 mf833_modd 服务，其余功能不受影响。')
-				: null));
+		if (offline) {
+			banners.push(mf.banner('warn', '无法连接 MF833U1（' + mf.str(d.host, '192.168.0.1') + '）',
+				mf.str(d.modem_error, '请检查棒子是否插在 R2S USB 口、wwan4g 接口是否已获取 192.168.0.x 地址，且 R2S LAN 网段不是 192.168.0.x。')));
+		} else {
+			if (!mf.isObj(m.modd)) {
+				banners.push(mf.banner('info', '未检测到棒子 :8088 魔改助手',
+					'TTL、虚拟光盘、USB 设备名与重启功能依赖棒子上的 mf833_modd 服务，其余功能不受影响。'));
+			}
+			if (String(m.domain_stat || '').toUpperCase() === 'PS_ONLY') {
+				banners.push(mf.banner('warn', '当前仅附着 4G 纯数据域（PS_ONLY），可能无法收发短信',
+					'MF833U1 不支持 VoLTE / IMS 短信，需依赖 2G/3G CS 域或 4G SGs 通道。当前运营商仅下发纯数据域（4G 上网不受影响），可尝试切「仅 3G」测试或更换支持 CS/SGs 的卡 / 海外 eSIM。'));
+			}
+		}
+		dom.content(this._alertEl, banners.length ? banners : null);
 		dom.content(this._kpiEl, [
 			this.renderSignalCard(d),
 			this.renderDialCard(d),

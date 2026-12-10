@@ -253,7 +253,7 @@ class MF833U1Client:
         d = self.get({
             "cmd": (
                 "wa_inner_version,hardware_version,model_name,imei,modem_main_state,sim_states,"
-                "iccid,msisdn,network_provider,spn_name_data,network_type,signalbar,"
+                "iccid,msisdn,network_provider,spn_name_data,network_type,domain_stat,signalbar,"
                 "lte_rsrp,lte_rsrq,lte_snr,lte_pci,cell_id,wan_active_band,"
                 "ppp_status,wan_ipaddr,wan_apn,net_select,roam_setting_option,"
                 "total_rx_bytes,total_tx_bytes,sms_unread_num"
@@ -297,18 +297,49 @@ class MF833U1Client:
                 })
         return results
 
-    def send_sms(self, number, text):
+    def send_sms(self, number, text, wait_result=True, wait_timeout=12.0):
         now = datetime.datetime.now()
         sms_time = now.strftime("%y;%m;%d;%H;%M;%S;+8")
-        return self.post({
+        is_ascii = all((0x20 <= ord(ch) <= 0x7E) or ch in ("\r", "\n") for ch in text)
+        resp = self.post({
             "goformId": "SEND_SMS",
             "notCallback": "true",
             "Number": number,
             "sms_time": sms_time,
             "MessageBody": self.encode_ucs2(text),
             "ID": "-1",
-            "encode_type": "UNICODE",
+            "encode_type": "GSM7_default" if is_ascii else "UNICODE",
         })
+        if str((resp or {}).get("result", "")).lower() != "success" or not wait_result:
+            return resp
+
+        # Poll ZTE's async SMS command status (sms_cmd=4): "3" = sent, "2" = failed
+        deadline = time.monotonic() + max(2.0, float(wait_timeout))
+        last_status = ""
+        time.sleep(0.6)
+        while time.monotonic() < deadline:
+            try:
+                st = self.get({"cmd": "sms_cmd_status_info", "sms_cmd": "4"})
+                last_status = str((st or {}).get("sms_cmd_status_result", "")).strip()
+            except Exception:
+                last_status = ""
+            if last_status == "3":
+                return {"result": "success", "sms_cmd_status_result": "3"}
+            if last_status == "2":
+                dom = ""
+                try:
+                    info = self.get({"cmd": "domain_stat,network_type", "multi_data": "1"})
+                    dom = str((info or {}).get("domain_stat", "")).strip().upper()
+                except Exception:
+                    pass
+                if dom == "PS_ONLY":
+                    err = "短信发送失败：当前网络仅附着纯数据域 (PS_ONLY)，无 CS / SGs 短信通道（MF833U1 不支持 VoLTE 短信，请尝试切「仅 3G」或更换支持 CS/SGs 的卡）"
+                else:
+                    err = "短信发送失败（基带返回失败状态），请检查信号、欠费/短信权限或短信中心设置"
+                return {"result": "failure", "sms_cmd_status_result": "2", "domain_stat": dom, "error": err}
+            time.sleep(0.6)
+
+        return {"result": "success", "sms_cmd_status_result": last_status or "pending", "pending": True}
 
     def delete_sms(self, msg_id):
         return self.post({
@@ -795,7 +826,8 @@ def push_target(
             resp = cli.send_sms(dest, sms_text)
             rval = str((resp or {}).get("result", "")).lower()
             if rval and rval not in ("success", "0", "ok", "true"):
-                raise RuntimeError(f"短信发送至 {dest} 失败: 棒子返回 {resp}")
+                err_msg = (resp or {}).get("error") or f"短信发送至 {dest} 失败: 棒子返回 {resp}"
+                raise RuntimeError(err_msg)
             sent_to.append(dest)
         return f"已通过棒子提交短信至 {', '.join(sent_to)}"
 

@@ -188,6 +188,15 @@ return view.extend({
 	},
 
 	paintList: function() {
+		var res = this._res;
+		if (this._domainEl) {
+			if (res && res.ok && String(res.domain_stat || '').toUpperCase() === 'PS_ONLY') {
+				dom.content(this._domainEl, mf.banner('warn', '当前仅附着 4G 纯数据域（PS_ONLY），可能无法收发短信',
+					'MF833U1 不支持 VoLTE / IMS 短信，当前运营商基站未下发 CS / SGs 短信通道（4G 上网不受影响）。可到首页尝试切换「仅 3G」或更换支持 CS/SGs 的卡 / 海外 eSIM。'));
+			} else {
+				dom.content(this._domainEl, null);
+			}
+		}
 		dom.content(this._listEl, this.renderList());
 		dom.content(this._statsEl, this.renderStats());
 	},
@@ -286,10 +295,11 @@ return view.extend({
 						self._draftNum = '';
 						self._draftText = '';
 						ui.hideModal();
-						mf.notify('短信已提交发送至 ' + num);
+						var pending = res.result && res.result.pending;
+						mf.notify(pending ? ('短信已提交发送至 ' + num + '（基带仍在处理中）') : ('短信已发送至 ' + num));
 						return self.reload();
 					}
-					mf.notify('发送失败：' + mf.errText(res), 'danger');
+					mf.notify(mf.errText(res, '短信发送失败'), 'danger');
 				});
 			}
 		});
@@ -381,6 +391,7 @@ return view.extend({
 		var refreshBtn = mf.btn('刷新', { kind: 'action', click: function() { return self.reload(); } });
 
 		this._statsEl = el('div', { 'class': 'mf-row' });
+		this._domainEl = el('div', {});
 		this._listEl = el('div', { 'style': 'transition:opacity .15s' });
 
 		var rootEl = mf.root('mf-sms-page', [
@@ -394,6 +405,7 @@ return view.extend({
 				]),
 				el('div', { 'class': 'mf-hero-actions' }, [composeBtn])
 			]),
+			this._domainEl,
 			el('div', { 'class': 'mf-toolbar' }, [
 				el('div', { 'class': 'mf-search' }, [el('span', { 'class': 'mf-search-ico' }, '⌕'), search]),
 				storeSeg,

@@ -438,7 +438,22 @@ def handle_sms_list(params):
         m["extracted_code"] = ctl.extract_verification_code(m.get("content", ""))
         m["forwarded_targets"] = sorted(seen.delivered_targets(m["uid"])) if seen else []
 
-    return {"ok": True, "count": len(msgs), "messages": msgs}
+    domain_stat = ""
+    network_type = ""
+    try:
+        net_info = client.get({"cmd": "domain_stat,network_type", "multi_data": "1"})
+        domain_stat = str((net_info or {}).get("domain_stat") or "").strip()
+        network_type = str((net_info or {}).get("network_type") or "").strip()
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "count": len(msgs),
+        "messages": msgs,
+        "domain_stat": domain_stat,
+        "network_type": network_type,
+    }
 
 
 def handle_sms_send(params):
@@ -450,9 +465,13 @@ def handle_sms_send(params):
         return {"ok": False, "error": "短信内容不能为空"}
 
     _uci_cfg, _g, _host, client = _load_ctx()
-    resp = client.send_sms(number, text)
-    ok = str(resp.get("result", "")).lower() in ("success", "0", "ok", "true") or "error" not in str(resp).lower()
-    return {"ok": ok, "result": resp}
+    resp = client.send_sms(number, text, wait_result=True, wait_timeout=12.0)
+    rval = str((resp or {}).get("result", "")).lower()
+    ok = rval in ("success", "0", "ok", "true")
+    out = {"ok": ok, "result": resp}
+    if not ok:
+        out["error"] = (resp or {}).get("error") or f"短信发送失败（棒子返回：{resp}）"
+    return out
 
 
 def handle_sms_delete(params):
