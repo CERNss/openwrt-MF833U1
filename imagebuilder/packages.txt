@@ -1,9 +1,10 @@
 # Default packages pre-integrated into the NanoPi R2S (rockchip/armv8) custom image
 # Lines starting with '#' and blank lines are ignored by build-r2s-image.sh.
 
-# 1. USB CDC-ECM driver for ZTE MF833U1 (19d2:0536, CD-ROM already disabled in modem)
+# 1. USB CDC-ECM + AT Serial drivers for ZTE MF833U1 (19d2:0536, CD-ROM already disabled in modem)
 kmod-usb-net
 kmod-usb-net-cdc-ether
+kmod-usb-serial-option
 kmod-usb2
 kmod-usb3
 usbutils

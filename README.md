@@ -1,22 +1,23 @@
-# r2s-MF833U1
+# openwrt-MF833U1
 
-面向 **FriendlyARM NanoPi R2S (`rockchip/armv8`) + ZTE MF833U1 (ZX297520V3)** 的 OpenWrt / ImmortalWrt 定制镜像、CLI 守护服务与 LuCI 网页插件仓库。
+面向 **FriendlyARM NanoPi R2S (`rockchip/armv8`) + ZTE MF833U1 (ZX297520V3)** 的 OpenWrt / ImmortalWrt 一体化控制平台、多通道短信转发服务、**`lpac` eSIM 远程写卡切卡管理** 与定制镜像构建仓库。
 
-> **棒子本体已固化的前提**（无需在 OpenWrt 侧重复配置）：
-> - USB 模式已固化为 `19d2:0536`（`CDC_ECM` 免驱网卡 + 3×AT 串口 + USB ADB），管理 IP `192.168.0.1/24`
+> **MF833U1 棒子本体已固化的硬件前提**（无需在 OpenWrt 侧重复配置）：
+> - USB 模式：`19d2:0536` 复合模式（`CDC_ECM` 免驱网卡 + 3×AT/诊断串口 + USB ADB），管理 IP `192.168.0.1/24`
 > - 第二步虚拟光盘已禁用（`need_support_cdrom_step2=0`），设备名 `ZTE MF833U1 4G`
-> - **防限速 `TTL=64` 已固化在棒子内部**，R2S 无需额外写防火墙 TTL 规则
-> - 棒子内置轻量助手 `:8088`（`/api/sys`、`/api/ttl` 等）与魔改控制台 `http://192.168.0.1/mod.html`
+> - **防限速 `TTL=64` 已固化在棒子内部**，OpenWrt 无需额外写防火墙 TTL 规则
+> - 棒子内置轻量助手 `:8088`（`/api/sys`、`/api/ttl`、`/api/cdrom`、`/api/usbname`、`/api/reboot`）
+> - AT 串口原生支持 `AT+CSIM` / `AT+CCHO` / `AT+CGLA` / `AT+CCHC`，配合实体 eUICC 卡支持 `lpac` 空中写卡与远程切卡
 
 ---
 
-## 组件一览
+## 核心功能一览
 
-| 组件 | 说明 | 产物 / 路径 |
+| 模块 | 能力说明 | 路径 / 产物 |
 | --- | --- | --- |
-| **`mf833u1-sms`** | 零第三方依赖 Python 3 引擎 + `procd` 守护进程 + USB 热插拔唤醒；支持飞书 / Telegram / Bark / 钉钉 / 通用 Webhook 多通道独立重试、加签、代理、验证码提取、原子 JSON 去重、绕过 R2S 代理直连 `192.168.0.1` | [`dist/mf833u1-sms_1.0.0-1_all.ipk`](dist/mf833u1-sms_1.0.0-1_all.ipk)<br>[`package/mf833u1-sms/`](package/mf833u1-sms/) |
-| **`luci-app-mf833u1-sms`** | 纯 JS 现代 LuCI 插件 + `rpcd` 后端（`luci.mf833u1-sms`，零 Lua 依赖，兼容 OpenWrt / ImmortalWrt 21.02~24.10+）；支持实时信号 / RSRP / TTL / 日志查看、可视化配置多通道、一键测试推送与短信收发/删信 | [`dist/luci-app-mf833u1-sms_1.0.0-1_all.ipk`](dist/luci-app-mf833u1-sms_1.0.0-1_all.ipk)<br>[`package/luci-app-mf833u1-sms/`](package/luci-app-mf833u1-sms/) |
-| **NanoPi R2S 定制镜像** | 官方 ImageBuilder 一键构建脚本（支持原生 Linux x86_64 与 macOS `--docker`）+ GitHub Actions 云端自动构建；预装 `kmod-usb-net-cdc-ether`、Python 3 最小集、中文 LuCI、双插件与插棒自动配置 `wwan4g` 热插拔 | [`imagebuilder/build-r2s-image.sh`](imagebuilder/build-r2s-image.sh)<br>[`.github/workflows/build-r2s-image.yml`](.github/workflows/build-r2s-image.yml) |
+| **`mf833u1-sms`** | 零第三方依赖 Python 3 引擎（内置 OpenWrt `python3-light` 缺失 `idna` 编码兜底、无需 `sqlite3`）+ `procd` 守护进程 + USB 热插拔自动绑定 `19d2:0536` 串口与唤醒轮询；支持 **飞书 / Telegram / Bark / 钉钉 / 通用 Webhook** 多通道独立重试、加签、代理、验证码提取、原子 JSON 去重、绕过 R2S 代理直连 `192.168.0.1` | [`package/mf833u1-sms/`](package/mf833u1-sms/)<br>[`mf833u1_ctl.py`](mf833u1_ctl.py) |
+| **`luci-app-mf833u1-sms`** | 全新设计的纯 JS 现代 4 页 LuCI 控制台 + `rpcd` 后端（`luci.mf833u1-sms`，兼容 OpenWrt / ImmortalWrt `23.05` / `24.10` / `25.12+`，适配浅色与深色主题）：<br>① **概览与棒子控制**（替代原厂/魔改 `mod.html`）<br>② **短信收发**（搜索高亮 + 验证码一键复制）<br>③ **eSIM 管理**（`lpac` 空中写卡 / 二维码识别 / 切卡刷新基带 / 通知队列）<br>④ **转发设置**（分页全局配置 + 多通道管理与测试） | [`package/luci-app-mf833u1-sms/`](package/luci-app-mf833u1-sms/) |
+| **R2S 镜像与部署脚本** | 官方 ImageBuilder 脚本（Linux 原生 / macOS `--docker`）+ GitHub Actions 云端自动构建 + 现有 R2S 一键脚本（同时兼容 `opkg` 与 OpenWrt 25.x `apk`）+ `--wan` / `--sms-only` 双模式网卡脚本 | [`imagebuilder/`](imagebuilder/)<br>[`.github/workflows/build-r2s-image.yml`](.github/workflows/build-r2s-image.yml)<br>[`scripts/`](scripts/) |
 
 ---
 
@@ -25,121 +26,116 @@
 ```text
 .
 ├── .github/workflows/
-│   └── build-r2s-image.yml                # GitHub Actions 自动构建 R2S 定制镜像与双 IPK
-├── mf833u1_ctl.py                         # 零第三方依赖 Python 3 核心引擎
-├── build-ipk.sh                           # macOS / Linux 跨平台双 IPK 打包脚本（无需 SDK）
-├── dist/
-│   ├── mf833u1-sms_1.0.0-1_all.ipk        # 核心服务包
-│   └── luci-app-mf833u1-sms_1.0.0-1_all.ipk # LuCI 网页插件包
+│   └── build-r2s-image.yml                        # GitHub Actions 自动构建 R2S 定制镜像与双 IPK
+├── mf833u1_ctl.py                                 # 零第三方依赖 Python 3 核心引擎与 CLI
+├── build-ipk.sh                                   # macOS / Linux 本地双 IPK 构建脚本（无需 SDK）
 ├── package/
-│   ├── mf833u1-sms/                       # OpenWrt 核心包 Makefile & files
-│   └── luci-app-mf833u1-sms/              # LuCI 插件 Makefile、JS 视图、rpcd、ACL、菜单
+│   ├── mf833u1-sms/                               # 核心包 Makefile、UCI、procd、热插拔（网卡+串口）
+│   └── luci-app-mf833u1-sms/                      # LuCI 4 页 JS/CSS 视图、rpcd 后端、ACL、菜单、uci-defaults
 ├── imagebuilder/
-│   ├── build-r2s-image.sh                 # NanoPi R2S ImageBuilder 本地/Docker 定制脚本
-│   ├── packages.txt                       # 镜像默认预装软件包清单
-│   └── files/etc/hotplug.d/net/90-mf833u1-wwan # 插棒自动配置 wwan4g（支持 wan / sms-only）
+│   ├── build-r2s-image.sh                         # NanoPi R2S ImageBuilder 构建脚本
+│   ├── packages.txt                               # 镜像默认预装软件包清单
+│   └── files/etc/hotplug.d/net/90-mf833u1-wwan    # 插棒自动配置 wwan4g
 ├── scripts/
-│   ├── install-r2s.sh                     # 现有 R2S 一键安装双包（兼容 opkg 与 apk）
-│   └── setup-r2s-wan.sh                   # 手动切换 --wan / --sms-only 模式
-└── R2S_GUIDE.md                           # 保姆级接入与配置指南
+│   ├── install-r2s.sh                             # 现有 R2S 一键部署（兼容 opkg 与 25.12 apk）
+│   └── setup-r2s-wan.sh                           # 一键切换 4G WAN (--wan) / 纯短信网关 (--sms-only)
+└── R2S_GUIDE.md                                   # NanoPi R2S 完整保姆级接入、扩容与 eSIM 指南
 ```
 
 ---
 
-## 快速上手
+## LuCI 4 页控制台说明
 
-### 方式 1：在现有 R2S 上安装双 `.ipk` 包（最快）
+部署完成后打开 R2S LuCI 后台 → 顶部菜单 **服务 → MF833U1 4G 控制台**：
 
-1. 如修改过源码，先重新打包（几秒出包，macOS/Linux 均无需 OpenWrt SDK）：
-   ```bash
-   bash build-ipk.sh
-   ```
-2. 上传到 R2S 并安装：
-   ```bash
-   scp dist/mf833u1-sms_*.ipk dist/luci-app-mf833u1-sms_*.ipk root@<R2S_IP>:/tmp/
-   ssh root@<R2S_IP> '
-     opkg update
-     opkg install kmod-usb-net-cdc-ether python3-light python3-urllib python3-openssl ca-bundle curl
-     opkg install /tmp/mf833u1-sms_*.ipk /tmp/luci-app-mf833u1-sms_*.ipk
-   '
-   ```
-   或者直接传整个仓库跑一键脚本（同时兼容 OpenWrt 25.x `apk`）：
-   ```bash
-   scp -r . root@<R2S_IP>:/tmp/r2s-MF833U1
-   ssh root@<R2S_IP> "sh /tmp/r2s-MF833U1/scripts/install-r2s.sh"
-   ```
-3. 配置 USB 网卡接口（二选一，注意 R2S LAN 网段不要用 `192.168.0.x`）：
-   ```sh
-   # 4G 上网（metric=20 备份/主 WAN）+ 短信转发
-   sh /tmp/r2s-MF833U1/scripts/setup-r2s-wan.sh --wan
-
-   # 纯短信网关（defaultroute=0, peerdns=0，绝不偷跑 4G 流量）
-   sh /tmp/r2s-MF833U1/scripts/setup-r2s-wan.sh --sms-only
-   ```
-4. 刷新 R2S LuCI 后台，进入 **服务 → MF833U1 4G 短信转发** 即可使用。
+1. **概览与棒子控制 (`overview`)**
+   - 顶部实时在线状态、运营商/频段徽章、服务状态与一键「重启服务 / 停止 / 立即查短信 / 一键测试推送」；
+   - **4 格 KPI 卡片**：4G 信号格 + RSRP 质量徽章 + RSRQ/SINR、WAN IP/APN/流量、**防限速 TTL (`64/65/128/关闭`) 实时切换**、**R2S 接口模式 (`4G WAN` / `纯短信防偷跑`) 一键切换**；
+   - **完整硬件控制**：网络制式 (`自动 / 仅 4G / 仅 3G`)、数据漫游开关、第二步虚拟光盘隐藏/恢复、USB 设备名称修改、棒子软重启、IMEI/ICCID/PCI/Cell ID/棒子内存与运行时间；
+   - 深色等宽实时日志面板（`logread -e mf833u1-sms`）。
+2. **短信收发 (`sms`)**
+   - 关键词搜索高亮、全部/机身 NV/SIM 分段筛选、`仅收件箱` 过滤（自动屏蔽发件箱与发送失败记录 `tag 2/3/4`）；
+   - 折叠式写短信面板（中文 Unicode、字数/分段统计、常用查话费/查流量快捷指令）；
+   - 卡片化短信展示：**大号一键复制验证码胶囊**、已推送通道绿色徽章、带确认框的删信操作。
+3. **eSIM 管理 (`esim`)**
+   - 面向插在 MF833U1 **Micro-SIM 卡槽**中的实体可写 eSIM 卡（支持 **520eSIM U3/U1、9eSIM、ESTKme** 等标准 GSMA SGP.22 / `EasyEUICC` / `Nekoko` 兼容卡）；
+   - 自动检测 R2S 上的 `lpac` 与 `/dev/ttyUSB0`（支持切换 AT 串口、自定义 ISD-R AID、SM-DP+ 下载代理、切卡后自动刷新基带开关）；
+   - **芯片信息**：读取 EID（一键复制）、剩余 NVRAM 空间、已装应用数与默认 SM-DP+；
+   - **空中写卡**：粘贴 `LPA:1$SM-DP+$MatchingID` 自动解析，或直接拖拽/粘贴/上传二维码图片识别写入，支持填写 Confirmation Code 与自定义 IMEI；
+   - **Profile 与通知管理**：一键启用切卡并自动执行 `AT+CFUN=0/1` 刷新基带、停用、改备注名、删除，以及运营商通知队列一键全部上报清理；内置串口独占锁防止并发冲突。
+4. **转发设置 (`settings`)**
+   - 原生 LuCI `form.Map` + UCI 持久化，全局设置拆分为「基础设置 / 过滤与存储」分页；
+   - 推送通道网格支持多开 **飞书（HMAC 加签）/ Telegram（Bot Token + 反代/代理）/ Bark（iOS 验证码自动复制 + timeSensitive）/ 钉钉（SEC 加签）/ 通用 Webhook**，带单通道与全通道测试。
 
 ---
 
-### 方式 2：定制 NanoPi R2S 开箱即用刷机镜像
+## 快速安装
 
-#### A. GitHub Actions 云端自动构建（推荐）
-将本仓库推送到 GitHub 后，打开 **Actions → Build NanoPi R2S MF833U1 Custom Image → Run workflow**，可按需选择：
-- `distro`：`immortalwrt` 或 `openwrt`
-- `version`：如 `24.10.1`、`23.05.5`
-- `modem_mode`：`wan`（4G 上网+短信） / `sms-only`（纯短信防偷跑流量） / `manual`
-- `lan_ip`：默认 `192.168.1.1`（脚本自动拦截 `192.168.0.x` 防冲突）
-- `rootfs_size`：默认 `256` MB
-- `extra_packages`：额外追加包（如 `luci-theme-argon htop nano`）
+### 方式 1：ImmortalWrt 25.12+ (`apk`) 或现有 R2S 一键脚本部署（推荐）
 
-构建完成后直接下载 Artifact 中的 `*-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz`，用 BalenaEtcher / Rufus / `dd` 写入 TF 卡插回 R2S 即可开箱即用。
+如使用官方 **Firmware Selector** 定制 R2S 刷机镜像，建议在 `Installed Packages` 末尾追加：
 
-#### B. 本地构建（Linux x86_64 直接跑，macOS 加 `--docker`）
+```text
+kmod-usb-net-cdc-ether usb-modeswitch kmod-usb-serial-option python3-light python3-urllib python3-openssl curl usbutils lpac
+```
+
+刷机上线后，从本地传仓库到 R2S 一键安装：
+
 ```bash
-# macOS (Apple Silicon / Intel) 通过 Docker 构建 ImmortalWrt 24.10.1
-bash imagebuilder/build-r2s-image.sh --docker \
-  --distro immortalwrt \
-  --version 24.10.1 \
-  --modem-mode wan \
-  --lan-ip 192.168.1.1
-
-# Linux x86_64 原生构建（支持 --mirror 指定国内镜像加速）
-bash imagebuilder/build-r2s-image.sh \
-  --distro openwrt \
-  --version 24.10.1 \
-  --modem-mode sms-only \
-  --extra-packages "htop nano"
+git clone git@github.com:CERNss/openwrt-MF833U1.git
+scp -r openwrt-MF833U1 root@<R2S_IP>:/tmp/openwrt-MF833U1
+ssh root@<R2S_IP> "sh /tmp/openwrt-MF833U1/scripts/install-r2s.sh"
 ```
-产物输出在 `imagebuilder/out/`。
+
+### 方式 2：OpenWrt / ImmortalWrt 23.05 / 24.10 (`opkg`) 安装双 `.ipk`
+
+```bash
+bash build-ipk.sh
+scp dist/mf833u1-sms_*.ipk dist/luci-app-mf833u1-sms_*.ipk root@<R2S_IP>:/tmp/
+ssh root@<R2S_IP> '
+  opkg update
+  opkg install kmod-usb-net-cdc-ether kmod-usb-serial-option python3-light python3-urllib python3-openssl ca-bundle curl lpac
+  opkg install /tmp/mf833u1-sms_*.ipk /tmp/luci-app-mf833u1-sms_*.ipk
+'
+```
+
+### 方式 3：GitHub Actions / ImageBuilder 定制 R2S 刷机镜像
+
+- **云端**：在 GitHub 仓库进入 **Actions → Build NanoPi R2S MF833U1 Custom Image → Run workflow**，选择版本、`modem_mode`（`wan` / `sms-only`）与 `lan_ip`（避免 `192.168.0.x`）。
+- **本地（macOS 加 `--docker`）**：
+  ```bash
+  bash imagebuilder/build-r2s-image.sh --docker --distro immortalwrt --version 24.10.1 --modem-mode wan --lan-ip 192.168.23.1
+  ```
 
 ---
 
-## LuCI 插件页面说明
-
-安装 `luci-app-mf833u1-sms` 后，在 LuCI 顶栏 **服务 → MF833U1 4G 短信转发** 包含三个标签页：
-
-1. **状态概览 (`overview`)**：
-   - 转发服务 PID / 已启用通道 / USB 网卡与 `wwan4g` 模式，支持一键启动/重启/停止、立即轮询、一键测试推送、直达棒子魔改后台 `mod.html`
-   - 实时 4G 射频参数（运营商 SPN、制式与频段、信号格数、RSRP 质量徽章、RSRQ、SINR、PCI/Cell ID、WAN IP、累计流量、未读短信数、自动/锁定 4G/3G 切换）
-   - 棒子内部 `:8088` 助手与防限速 `TTL=64` 状态
-   - 实时 `logread -e mf833u1-sms` 日志（10 秒自动刷新）
-2. **转发设置 (`settings`)**：
-   - 全局总开关、棒子 IP、设备标签、轮询间隔、首次跳过旧短信、转发后自动删短信、验证码提取、去重文件路径
-   - 推送通道网格列表（飞书 / Telegram / Bark / 钉钉 / 通用 Webhook，支持自由增删通道、行内启停开关、单通道测试与全通道测试）
-3. **短信收发 (`sms`)**：
-   - 发送中文 Unicode 短信（如发 `CXLL` 到 `10086`）
-   - 查看机身 NV / SIM 卡收发短信，自动高亮提取的验证码并提供一键复制，展示每条短信已成功推送的通道徽章，支持确认删除
-
----
-
-## 常用 CLI 命令
+## 配置网卡接口与常用命令
 
 ```sh
-mf833u1-sms status                      # 查看棒子射频/SIM/TTL JSON 状态
+# 4G 上网（metric=20 备份/主 WAN）+ 短信转发
+sh /tmp/openwrt-MF833U1/scripts/setup-r2s-wan.sh --wan
+
+# 纯短信转发网关（defaultroute=0, peerdns=0，绝不走 4G 流量）
+sh /tmp/openwrt-MF833U1/scripts/setup-r2s-wan.sh --sms-only
+
+# 常用 CLI
+mf833u1-sms status                      # 棒子射频/SIM/TTL JSON 状态
 mf833u1-sms sms list --inbox-only       # 仅查看收件箱短信
 mf833u1-sms sms send 10086 "CXLL"       # 发送短信
-mf833u1-sms test                        # 向所有已启用通道发一条模拟验证码短信
-/etc/init.d/mf833u1-sms poll_now        # 发送 SIGUSR1 唤醒守护进程立即查短信
-logread -f -e mf833u1-sms               # 实时查看转发日志
+mf833u1-sms test                        # 向所有已启用通道发送模拟验证码测试
+/etc/init.d/mf833u1-sms poll_now        # 立即唤醒守护进程查新短信
+logread -f -e mf833u1-sms               # 实时查看日志
 ```
 
-更详细的避坑与配置说明请参阅 [`R2S_GUIDE.md`](R2S_GUIDE.md)。
+---
+
+## SIM / eSIM 卡兼容性实测结论
+
+| 卡类型 | 4G 上网 | 短信收发/转发 | 说明 |
+| --- | :---: | :---: | --- |
+| **中国移动 / 中国联通 实体卡** | ✅ | ✅ | 完美支持 |
+| **中国电信 实体卡** | ✅ | ❌ | MF833U1 无 VoLTE/IMS，已退 2G/3G 地区电信卡无法收发短信 |
+| **支持国内 4G 漫游的海外 SIM / eSIM** | ✅ | ✅ | 如香港 ClubSIM / 3HK、部分英美 4G 漫游保号卡 |
+| **仅走国内 2G 漫游回落的海外卡** | ❌ | ❌ | 国内版 MF833U1 无 2G GSM（如马来西亚 Hotlink 无法驻网） |
+
+完整部署步骤、**R2S SD 卡扩容至全容量（含 RK3328 引导区防踩坑）**、eSIM 写卡与四平台 Webhook 详细配置请查阅 **[`R2S_GUIDE.md`](R2S_GUIDE.md)**。
