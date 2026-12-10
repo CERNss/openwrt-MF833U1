@@ -351,7 +351,27 @@ class MF833U1Client:
     def set_net_mode(self, mode):
         mapping = {"auto": "NETWORK_auto", "lte": "Only_LTE", "3g": "Only_WCDMA"}
         pref = mapping.get(mode, mode)
-        return self.post({"goformId": "SET_BEARER_PREFERENCE", "BearerPreference": pref})
+        # ZTE MF833U1 ignores SET_BEARER_PREFERENCE while PPP is actively connected;
+        # disconnect first, apply preference, then trigger reconnect.
+        try:
+            st = self.get({"cmd": "ppp_status"})
+            was_connected = "connected" in str((st or {}).get("ppp_status", "")).lower() and "disconnected" not in str((st or {}).get("ppp_status", "")).lower()
+        except Exception:
+            was_connected = False
+        if was_connected:
+            try:
+                self.post({"goformId": "DISCONNECT_NETWORK", "notCallback": "true"})
+                time.sleep(1.5)
+            except Exception:
+                pass
+        res = self.post({"goformId": "SET_BEARER_PREFERENCE", "BearerPreference": pref})
+        if was_connected:
+            try:
+                time.sleep(1.0)
+                self.post({"goformId": "CONNECT_NETWORK", "notCallback": "true"})
+            except Exception:
+                pass
+        return res
 
 
 def _ubus_iface_status(name):

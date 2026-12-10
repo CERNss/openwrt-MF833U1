@@ -271,6 +271,14 @@ def _parse_lpac_ndjson(stdout_text):
     return lpa_payload, progress, other_lines
 
 
+def _resolve_at_device(explicit_dev, esim_cfg):
+    avail = sorted(glob.glob("/dev/ttyUSB*"))
+    dev = (explicit_dev or (esim_cfg or {}).get("at_device") or "/dev/ttyUSB0").strip()
+    if not os.path.exists(dev) and avail:
+        dev = avail[0]
+    return dev, avail
+
+
 def _run_lpac(args, device="", custom_aid="", proxy="", timeout=25, require_sim=True):
     lpac_bin = _find_lpac_bin()
     if not lpac_bin:
@@ -283,12 +291,11 @@ def _run_lpac(args, device="", custom_aid="", proxy="", timeout=25, require_sim=
     uci_cfg = ctl.parse_uci_file(CONF_PATH) if os.path.exists(CONF_PATH) else {}
     esim_cfg = uci_cfg.get("esim", {})
 
-    dev = (device or esim_cfg.get("at_device") or "/dev/ttyUSB0").strip()
+    dev, avail = _resolve_at_device(device, esim_cfg)
     aid = (custom_aid if custom_aid is not None and custom_aid != "" else esim_cfg.get("custom_aid") or "").strip()
     px = (proxy if proxy is not None and proxy != "" else esim_cfg.get("proxy") or "").strip()
 
     if not os.path.exists(dev):
-        avail = sorted(glob.glob("/dev/ttyUSB*"))
         return {
             "ok": False,
             "error": f"AT 串口 {dev} 不存在（当前可用：{', '.join(avail) if avail else '无'}）。请确认 MF833U1 已插入 R2S。",
@@ -828,12 +835,12 @@ def handle_esim_profile_download(params):
 def handle_esim_refresh_modem(params):
     _ensure_zte_serial_bound()
     uci_cfg = ctl.parse_uci_file(CONF_PATH) if os.path.exists(CONF_PATH) else {}
-    dev = (params.get("device") or uci_cfg.get("esim", {}).get("at_device") or "/dev/ttyUSB0").strip()
+    dev, _ = _resolve_at_device(params.get("device"), uci_cfg.get("esim", {}))
     try:
         out0 = _send_at_commands(dev, ["AT+CFUN=0"], per_cmd_wait=2.0)
         time.sleep(1.5)
         out1 = _send_at_commands(dev, ["AT+CFUN=1"], per_cmd_wait=2.5)
-        return {"ok": True, "message": "已重启射频基带 (AT+CFUN=0 -> 1)，新卡约 5~10 秒重新驻网。", "output": out0 + out1}
+        return {"ok": True, "message": f"已通过 {dev} 重启射频基带 (AT+CFUN=0 -> 1)，新卡约 5~10 秒重新驻网。", "output": out0 + out1}
     except Exception as e:
         return {"ok": False, "error": f"基带刷新失败：{e}"}
 
