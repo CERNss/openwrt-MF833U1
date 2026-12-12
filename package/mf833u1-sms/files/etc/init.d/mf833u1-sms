@@ -14,9 +14,8 @@ EXTRA_HELP="	test_push    Send a synthetic test SMS to all enabled targets
 	status_modem Query current MF833U1 RF/SIM/TTL status"
 
 bind_modem_serial() {
-	modprobe option 2>/dev/null || true
-	if [ -w /sys/bus/usb-serial/drivers/option1/new_id ]; then
-		echo "19d2 0536" > /sys/bus/usb-serial/drivers/option1/new_id 2>/dev/null || true
+	if [ -x /etc/hotplug.d/usb/99-mf833u1-serial ]; then
+		/etc/hotplug.d/usb/99-mf833u1-serial --sync 2>/dev/null || true
 	fi
 }
 

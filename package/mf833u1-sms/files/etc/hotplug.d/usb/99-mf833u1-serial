@@ -1,15 +1,124 @@
 #!/bin/sh
-# Auto-bind ZTE MF833U1 (19d2:0536) AT serial ports to option1 driver on USB hotplug
-# Exposes /dev/ttyUSB0 and /dev/ttyUSB1 for AT commands & lpac eSIM APDU without affecting eth2 (CDC_ECM).
+# Safely bind ZTE MF833U1 (19d2:0536) USB interfaces without letting option1
+# steal CDC-ECM (eth2) or ADB interfaces across reboots / replugs.
+#
+# Interface layout of 19d2:0536:
+#   :1.0  02/06/00  CDC-ECM Control -> cdc_ether
+#   :1.1  0a/00/00  CDC-ECM Data    -> cdc_ether
+#   :1.2  ff/ff/ff  AT serial       -> option
+#   :1.3  ff/ff/ff  AT serial       -> option
+#   :1.4  ff/ff/ff  Diag/Modem      -> option
+#   :1.5  ff/42/01  ADB             -> do NOT bind to option
+#   :1.6  08/06/50  Mass storage    -> usb-storage
 
-[ "$ACTION" = "add" ] || [ "$ACTION" = "bind" ] || exit 0
+LOCK_DIR="/tmp/mf833u1-usb-bind.lock"
+
+sync_zte_usb() {
+	local dev vid pid intf ifname cls sub proto drv cdc_ctrl need_option
+
+	for dev in /sys/bus/usb/devices/*; do
+		[ -f "$dev/idVendor" ] && [ -f "$dev/idProduct" ] || continue
+		vid="$(tr 'A-F' 'a-f' < "$dev/idVendor" 2>/dev/null)"
+		pid="$(tr 'A-F' 'a-f' < "$dev/idProduct" 2>/dev/null)"
+		[ "$vid" = "19d2" ] && [ "$pid" = "0536" ] || continue
+
+		cdc_ctrl=""
+		need_option=0
+
+		# 1. Reclaim CDC-ECM (02/06 & 0a/*) and ADB (ff/42/01) if stolen by option
+		for intf in "${dev}":*; do
+			[ -f "$intf/bInterfaceClass" ] || continue
+			ifname="$(basename "$intf")"
+			cls="$(tr 'A-F' 'a-f' < "$intf/bInterfaceClass" 2>/dev/null)"
+			sub="$(tr 'A-F' 'a-f' < "$intf/bInterfaceSubClass" 2>/dev/null)"
+			proto="$(tr 'A-F' 'a-f' < "$intf/bInterfaceProtocol" 2>/dev/null)"
+			drv=""
+			[ -L "$intf/driver" ] && drv="$(basename "$(readlink "$intf/driver" 2>/dev/null)")"
+
+			if [ "$cls" = "02" ] && [ "$sub" = "06" ]; then
+				cdc_ctrl="$ifname"
+				if [ -n "$drv" ] && [ "$drv" != "cdc_ether" ] && [ -w "/sys/bus/usb/drivers/$drv/unbind" ]; then
+					echo "$ifname" > "/sys/bus/usb/drivers/$drv/unbind" 2>/dev/null || true
+				fi
+			elif [ "$cls" = "0a" ]; then
+				if [ -n "$drv" ] && [ "$drv" != "cdc_ether" ] && [ -w "/sys/bus/usb/drivers/$drv/unbind" ]; then
+					echo "$ifname" > "/sys/bus/usb/drivers/$drv/unbind" 2>/dev/null || true
+				fi
+			elif [ "$cls" = "ff" ] && [ "$sub" = "42" ] && [ "$proto" = "01" ]; then
+				if [ "$drv" = "option" ] && [ -w /sys/bus/usb/drivers/option/unbind ]; then
+					echo "$ifname" > /sys/bus/usb/drivers/option/unbind 2>/dev/null || true
+				fi
+			elif [ "$cls" = "ff" ] && [ "$sub" = "ff" ] && [ "$proto" = "ff" ]; then
+				[ -z "$drv" ] && need_option=1
+			fi
+		done
+
+		# 2. Ensure cdc_ether owns the CDC-ECM control/data pair (creates eth2)
+		if [ -n "$cdc_ctrl" ] && [ ! -L "/sys/bus/usb/devices/$cdc_ctrl/driver" ]; then
+			modprobe cdc_ether 2>/dev/null || true
+			if [ -w /sys/bus/usb/drivers/cdc_ether/bind ]; then
+				echo "$cdc_ctrl" > /sys/bus/usb/drivers/cdc_ether/bind 2>/dev/null || true
+				logger -t mf833u1-sms "Bound ZTE MF833U1 CDC-ECM ($cdc_ctrl) to cdc_ether"
+			fi
+		fi
+
+		# 3. Bind vendor AT serial ports (ff/ff/ff) to option ONLY after cdc_ether is bound
+		if [ "$need_option" -eq 1 ]; then
+			modprobe option 2>/dev/null || true
+			if [ -w /sys/bus/usb-serial/drivers/option1/new_id ]; then
+				if ! grep -qiE '^19d2[[:space:]]+0536([[:space:]]|$)' /sys/bus/usb-serial/drivers/option1/new_id 2>/dev/null; then
+					echo "19d2 0536" > /sys/bus/usb-serial/drivers/option1/new_id 2>/dev/null || true
+					logger -t mf833u1-sms "Bound ZTE MF833U1 (19d2:0536) AT serial ports to option1"
+				else
+					for intf in "${dev}":*; do
+						[ -f "$intf/bInterfaceClass" ] || continue
+						[ -L "$intf/driver" ] && continue
+						cls="$(tr 'A-F' 'a-f' < "$intf/bInterfaceClass" 2>/dev/null)"
+						sub="$(tr 'A-F' 'a-f' < "$intf/bInterfaceSubClass" 2>/dev/null)"
+						proto="$(tr 'A-F' 'a-f' < "$intf/bInterfaceProtocol" 2>/dev/null)"
+						if [ "$cls" = "ff" ] && [ "$sub" = "ff" ] && [ "$proto" = "ff" ] && [ -w /sys/bus/usb/drivers/option/bind ]; then
+							echo "$(basename "$intf")" > /sys/bus/usb/drivers/option/bind 2>/dev/null || true
+						fi
+					done
+				fi
+			fi
+
+			# 4. Cleanup in case new_id also grabbed ADB (ff/42/01) or CDC interfaces
+			for intf in "${dev}":*; do
+				[ -f "$intf/bInterfaceClass" ] || continue
+				ifname="$(basename "$intf")"
+				cls="$(tr 'A-F' 'a-f' < "$intf/bInterfaceClass" 2>/dev/null)"
+				sub="$(tr 'A-F' 'a-f' < "$intf/bInterfaceSubClass" 2>/dev/null)"
+				proto="$(tr 'A-F' 'a-f' < "$intf/bInterfaceProtocol" 2>/dev/null)"
+				drv=""
+				[ -L "$intf/driver" ] && drv="$(basename "$(readlink "$intf/driver" 2>/dev/null)")"
+				if [ "$drv" = "option" ] && { [ "$cls" = "02" ] || [ "$cls" = "0a" ] || { [ "$cls" = "ff" ] && [ "$sub" = "42" ] && [ "$proto" = "01" ]; }; }; then
+					echo "$ifname" > /sys/bus/usb/drivers/option/unbind 2>/dev/null || true
+				fi
+			done
+			if [ -n "$cdc_ctrl" ] && [ ! -L "/sys/bus/usb/devices/$cdc_ctrl/driver" ] && [ -w /sys/bus/usb/drivers/cdc_ether/bind ]; then
+				echo "$cdc_ctrl" > /sys/bus/usb/drivers/cdc_ether/bind 2>/dev/null || true
+			fi
+		fi
+	done
+}
+
+if [ "${1:-}" = "--sync" ]; then
+	sync_zte_usb
+	exit 0
+fi
+
+# Hotplug entrypoint: only react to USB 'add' (never 'bind', avoiding self-trigger loops)
+[ "$ACTION" = "add" ] || exit 0
 
 case "${PRODUCT:-}" in
 	19d2/536/*|19d2/0536/*)
-		modprobe option 2>/dev/null || true
-		if [ -w /sys/bus/usb-serial/drivers/option1/new_id ]; then
-			echo "19d2 0536" > /sys/bus/usb-serial/drivers/option1/new_id 2>/dev/null || true
-			logger -t mf833u1-sms "Bound ZTE MF833U1 (19d2:0536) AT serial ports to option1"
-		fi
+		mkdir "$LOCK_DIR" 2>/dev/null || exit 0
+		(
+			trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+			# Wait 1s so all USB interfaces finish enumerating before repairing/binding
+			sleep 1
+			sync_zte_usb
+		) </dev/null >/dev/null 2>&1 &
 		;;
 esac

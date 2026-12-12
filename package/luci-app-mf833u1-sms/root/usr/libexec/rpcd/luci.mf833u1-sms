@@ -126,6 +126,46 @@ def _get_service_pid():
     return 0
 
 
+def _find_zte_net_device():
+    sys_net = "/sys/class/net"
+    if not os.path.isdir(sys_net):
+        return "", ""
+    for name in sorted(os.listdir(sys_net)):
+        dev_dir = os.path.join(sys_net, name, "device")
+        if not os.path.isdir(dev_dir):
+            continue
+        for rel in ("..", "../.."):
+            vid_path = os.path.join(dev_dir, rel, "idVendor")
+            if os.path.isfile(vid_path):
+                try:
+                    vid = open(vid_path, "r", encoding="utf-8").read().strip().lower()
+                    if vid == "19d2":
+                        op = ""
+                        op_path = os.path.join(sys_net, name, "operstate")
+                        if os.path.isfile(op_path):
+                            op = open(op_path, "r", encoding="utf-8").read().strip()
+                        return name, op
+                except Exception:
+                    pass
+    return "", ""
+
+
+def _has_zte_0536_usb():
+    for dev in glob.glob("/sys/bus/usb/devices/*"):
+        vid_p = os.path.join(dev, "idVendor")
+        pid_p = os.path.join(dev, "idProduct")
+        if not (os.path.isfile(vid_p) and os.path.isfile(pid_p)):
+            continue
+        try:
+            vid = open(vid_p, "r", encoding="utf-8").read().strip().lower()
+            pid = open(pid_p, "r", encoding="utf-8").read().strip().lower()
+            if vid == "19d2" and pid == "0536":
+                return True
+        except Exception:
+            pass
+    return False
+
+
 def _detect_usb_net():
     info = {
         "device": "",
@@ -134,27 +174,14 @@ def _detect_usb_net():
         "wwan_device": "",
         "wwan_mode": "unconfigured",
     }
-    sys_net = "/sys/class/net"
-    if os.path.isdir(sys_net):
-        for name in sorted(os.listdir(sys_net)):
-            dev_dir = os.path.join(sys_net, name, "device")
-            if not os.path.isdir(dev_dir):
-                continue
-            for rel in ("..", "../.."):
-                vid_path = os.path.join(dev_dir, rel, "idVendor")
-                if os.path.isfile(vid_path):
-                    try:
-                        vid = open(vid_path, "r", encoding="utf-8").read().strip().lower()
-                        if vid == "19d2":
-                            info["device"] = name
-                            op_path = os.path.join(sys_net, name, "operstate")
-                            if os.path.isfile(op_path):
-                                info["operstate"] = open(op_path, "r", encoding="utf-8").read().strip()
-                            break
-                    except Exception:
-                        pass
-            if info["device"]:
-                break
+    dev_name, oper = _find_zte_net_device()
+    if not dev_name and _has_zte_0536_usb():
+        # Self-heal if option1 stole CDC-ECM interfaces (:1.0 / :1.1) on replug/reboot
+        _ensure_zte_serial_bound(force=True)
+        time.sleep(0.5)
+        dev_name, oper = _find_zte_net_device()
+    info["device"] = dev_name
+    info["operstate"] = oper
 
     try:
         def uci_get(key):
@@ -172,20 +199,33 @@ def _detect_usb_net():
     return info
 
 
-def _ensure_zte_serial_bound():
-    """Ensure ZTE MF833U1 (19d2:0536) AT serial ports are bound to option1."""
-    if glob.glob("/dev/ttyUSB*"):
+def _ensure_zte_serial_bound(force=False):
+    """Safely ensure ZTE MF833U1 (19d2:0536) CDC-ECM & AT serial drivers are bound."""
+    if not force and glob.glob("/dev/ttyUSB*"):
+        return
+    helper = "/etc/hotplug.d/usb/99-mf833u1-serial"
+    if os.path.isfile(helper):
+        try:
+            subprocess.run(["/bin/sh", helper, "--sync"], capture_output=True, timeout=6)
+            time.sleep(0.4)
+            return
+        except Exception:
+            pass
+    if not _has_zte_0536_usb():
         return
     try:
+        subprocess.run(["modprobe", "cdc_ether"], capture_output=True, timeout=3)
         subprocess.run(["modprobe", "option"], capture_output=True, timeout=3)
     except Exception:
         pass
     new_id_path = "/sys/bus/usb-serial/drivers/option1/new_id"
     if os.path.exists(new_id_path):
         try:
-            with open(new_id_path, "w", encoding="utf-8") as f:
-                f.write("19d2 0536\n")
-            time.sleep(0.6)
+            existing = open(new_id_path, "r", encoding="utf-8").read().lower()
+            if "19d2 0536" not in existing:
+                with open(new_id_path, "w", encoding="utf-8") as f:
+                    f.write("19d2 0536\n")
+                time.sleep(0.6)
         except Exception:
             pass
 
