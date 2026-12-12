@@ -175,6 +175,7 @@ build_ipk(
         (os.path.join(luci_htdocs, "luci-static/resources/view/mf833u1-sms/settings.js"), "./www/luci-static/resources/view/mf833u1-sms/settings.js", 0o644),
         (os.path.join(luci_htdocs, "luci-static/resources/view/mf833u1-sms/sms.js"), "./www/luci-static/resources/view/mf833u1-sms/sms.js", 0o644),
         (os.path.join(luci_htdocs, "luci-static/resources/view/mf833u1-sms/esim.js"), "./www/luci-static/resources/view/mf833u1-sms/esim.js", 0o644),
+        (os.path.join(luci_htdocs, "luci-static/resources/view/mf833u1-sms/jsqr.min.js"), "./www/luci-static/resources/view/mf833u1-sms/jsqr.min.js", 0o644),
         (os.path.join(luci_htdocs, "luci-static/resources/view/mf833u1-sms/logs.js"), "./www/luci-static/resources/view/mf833u1-sms/logs.js", 0o644),
     ],
     postinst="""#!/bin/sh

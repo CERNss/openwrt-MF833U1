@@ -771,6 +771,129 @@
 .mf-app .mf-drop.is-disabled { cursor: default; opacity: .7; }
 .mf-app .mf-drop > .mf-drop-ico { font-size: 22px; opacity: .6; line-height: 1; }
 .mf-app .mf-drop-file { display: none; }
+.mf-app .mf-drop-bar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	margin-top: 8px;
+}
+.mf-app .mf-capture-tip {
+	margin-top: 8px;
+	padding: 10px 12px;
+	border-radius: var(--mf-radius-sm);
+	border: 1px solid var(--mf-border);
+	background: var(--mf-surface-2);
+	font-size: 12px;
+	line-height: 1.6;
+}
+.mf-app .mf-capture-tip kbd {
+	display: inline-block;
+	padding: 1px 6px;
+	margin: 0 2px;
+	border-radius: 4px;
+	border: 1px solid var(--mf-border-strong);
+	background: var(--mf-surface);
+	font-family: var(--mf-mono);
+	font-size: 11.5px;
+	font-weight: 600;
+}
+
+/* ---------- Fullscreen QR Crop Overlay ---------- */
+.mf-crop-overlay {
+	position: fixed;
+	inset: 0;
+	z-index: 10050;
+	background: rgba(10, 12, 16, .88);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	padding: 56px 16px 20px;
+	box-sizing: border-box;
+	user-select: none;
+	-webkit-user-select: none;
+}
+.mf-crop-bar {
+	position: fixed;
+	top: 12px;
+	left: 50%;
+	transform: translateX(-50%);
+	max-width: calc(100vw - 24px);
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-wrap: wrap;
+	padding: 8px 14px;
+	border-radius: 10px;
+	background: rgba(24, 27, 34, .95);
+	border: 1px solid rgba(255, 255, 255, .16);
+	color: #f3f4f6;
+	font-size: 13px;
+	box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+	z-index: 10052;
+}
+.mf-crop-bar-msg {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-weight: 500;
+}
+.mf-crop-bar-btn {
+	appearance: none;
+	border: 1px solid rgba(255, 255, 255, .22);
+	background: rgba(255, 255, 255, .1);
+	color: #fff;
+	border-radius: 6px;
+	padding: 4px 10px;
+	font-size: 12.5px;
+	cursor: pointer;
+	line-height: 1.4;
+}
+.mf-crop-bar-btn:hover { background: rgba(255, 255, 255, .2); }
+.mf-crop-bar-btn.is-primary {
+	background: #2563eb;
+	border-color: #3b82f6;
+}
+.mf-crop-bar-btn.is-primary:hover { background: #1d4ed8; }
+.mf-crop-stage {
+	position: relative;
+	display: inline-block;
+	max-width: 94vw;
+	max-height: calc(100vh - 88px);
+	overflow: hidden;
+	border-radius: 8px;
+	box-shadow: 0 16px 48px rgba(0, 0, 0, .6);
+	cursor: crosshair;
+	touch-action: none;
+}
+.mf-crop-stage > canvas {
+	display: block;
+	max-width: 94vw;
+	max-height: calc(100vh - 88px);
+	width: auto;
+	height: auto;
+}
+.mf-crop-rect {
+	position: absolute;
+	border: 2px solid #38bdf8;
+	background: rgba(56, 189, 248, .12);
+	box-shadow: 0 0 0 9999px rgba(0, 0, 0, .52);
+	pointer-events: none;
+	display: none;
+}
+.mf-crop-size {
+	position: absolute;
+	left: 0;
+	top: -24px;
+	padding: 2px 6px;
+	border-radius: 4px;
+	background: rgba(15, 23, 42, .9);
+	color: #e0f2fe;
+	font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+	font-size: 11px;
+	white-space: nowrap;
+}
 
 .mf-app .mf-parse {
 	display: grid;

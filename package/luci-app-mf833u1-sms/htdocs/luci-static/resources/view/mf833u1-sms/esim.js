@@ -27,6 +27,120 @@ var OP_LABELS = {
 	'delete': ['删除', 'err']
 };
 
+var jsQrPromise = null;
+function loadJsQr() {
+	if (typeof window.jsQR === 'function')
+		return Promise.resolve(window.jsQR);
+	if (jsQrPromise)
+		return jsQrPromise;
+	jsQrPromise = new Promise(function(resolve, reject) {
+		var s = document.createElement('script');
+		s.src = L.resource('view/mf833u1-sms/jsqr.min.js');
+		s.async = true;
+		s.onload = function() {
+			if (typeof window.jsQR === 'function') {
+				resolve(window.jsQR);
+			} else {
+				jsQrPromise = null;
+				reject(new Error('jsQR 解码器初始化失败'));
+			}
+		};
+		s.onerror = function() {
+			jsQrPromise = null;
+			reject(new Error('无法加载本地二维码解码库 jsqr.min.js'));
+		};
+		document.head.appendChild(s);
+	});
+	return jsQrPromise;
+}
+
+function hasDisplayMedia() {
+	return !!(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
+}
+
+function isMacOS() {
+	return /mac/i.test(navigator.platform || navigator.userAgent || '');
+}
+
+function fileToCanvas(file, maxSide) {
+	maxSide = maxSide || 3200;
+	return new Promise(function(resolve, reject) {
+		var url = URL.createObjectURL(file);
+		var img = new Image();
+		img.onload = function() {
+			URL.revokeObjectURL(url);
+			var w = img.naturalWidth || img.width;
+			var h = img.naturalHeight || img.height;
+			if (!w || !h) {
+				reject(new Error('无法读取图片尺寸'));
+				return;
+			}
+			var scale = Math.min(1, maxSide / Math.max(w, h));
+			var cw = Math.max(1, Math.round(w * scale));
+			var ch = Math.max(1, Math.round(h * scale));
+			var canvas = document.createElement('canvas');
+			canvas.width = cw;
+			canvas.height = ch;
+			var ctx = canvas.getContext('2d');
+			ctx.fillStyle = '#ffffff';
+			ctx.fillRect(0, 0, cw, ch);
+			ctx.drawImage(img, 0, 0, cw, ch);
+			resolve(canvas);
+		};
+		img.onerror = function() {
+			URL.revokeObjectURL(url);
+			reject(new Error('无法解码图片文件'));
+		};
+		img.src = url;
+	});
+}
+
+function runJsQrPass(jsQR, sourceCanvas, maxSide, addMargin) {
+	var sw = sourceCanvas.width;
+	var sh = sourceCanvas.height;
+	var scale = maxSide ? Math.min(1, maxSide / Math.max(sw, sh)) : 1;
+	var dw = Math.max(1, Math.round(sw * scale));
+	var dh = Math.max(1, Math.round(sh * scale));
+	var pad = addMargin ? Math.max(16, Math.round(Math.min(dw, dh) * 0.08)) : 0;
+	var tmp = document.createElement('canvas');
+	tmp.width = dw + pad * 2;
+	tmp.height = dh + pad * 2;
+	var ctx = tmp.getContext('2d', { willReadFrequently: true });
+	ctx.fillStyle = '#ffffff';
+	ctx.fillRect(0, 0, tmp.width, tmp.height);
+	ctx.drawImage(sourceCanvas, 0, 0, sw, sh, pad, pad, dw, dh);
+	var imgData = ctx.getImageData(0, 0, tmp.width, tmp.height);
+	var res = jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: 'attemptBoth' });
+	return res && res.data ? String(res.data) : '';
+}
+
+function decodeCanvasQr(canvas) {
+	var nativeP = Promise.resolve('');
+	if (typeof window.BarcodeDetector === 'function') {
+		nativeP = Promise.resolve().then(function() {
+			var detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+			return detector.detect(canvas);
+		}).then(function(codes) {
+			return (codes && codes.length && codes[0].rawValue) ? String(codes[0].rawValue) : '';
+		}).catch(function() { return ''; });
+	}
+	return nativeP.then(function(val) {
+		if (val)
+			return val;
+		return loadJsQr().then(function(jsQR) {
+			var found = runJsQrPass(jsQR, canvas, 1600, true);
+			if (found)
+				return found;
+			if (Math.max(canvas.width, canvas.height) > 900) {
+				found = runJsQrPass(jsQR, canvas, 900, true);
+				if (found)
+					return found;
+			}
+			return runJsQrPass(jsQR, canvas, 600, true);
+		});
+	});
+}
+
 /* Mirrors handle_esim_profile_download() parsing in the rpcd backend */
 function parseActivation(code) {
 	var act = String(code || '').trim();
@@ -467,47 +581,287 @@ return view.extend({
 		});
 	},
 
-	/* ---------------- QR decoding ---------------- */
+	/* ---------------- QR decoding & drag-box crop ---------------- */
 
-	decodeQr: function(file) {
+	applyQrResult: function(val, sourceLabel) {
+		if (!val)
+			return false;
+		if (!/^lpa:/i.test(val) && !(parseActivation(val) || {}).ok) {
+			mf.notify('二维码内容不是 eSIM 激活码：' + val.substring(0, 60), 'warning');
+			return false;
+		}
+		if (!this._dlDraft)
+			this._dlDraft = { code: '', cc: '', imei: '', proxy: '' };
+		this._dlDraft.code = val;
+		if (this._actInput && this._actInput.isConnected)
+			this._actInput.value = val;
+		this.paintParse();
+		mf.notify(sourceLabel || '已从二维码读取激活码');
+		return true;
+	},
+
+	updateRecropBtn: function() {
+		if (this._recropBtn && this._recropBtn.isConnected)
+			this._recropBtn.style.display = this._lastQrCanvas ? '' : 'none';
+	},
+
+	openCropOverlay: function(sourceCanvas, titleText) {
+		var self = this;
+		if (!sourceCanvas)
+			return;
+		this._lastQrCanvas = sourceCanvas;
+		this.updateRecropBtn();
+
+		var existing = document.querySelector('.mf-crop-overlay');
+		if (existing && existing.parentNode)
+			existing.parentNode.removeChild(existing);
+
+		var msgEl = el('span', { 'class': 'mf-crop-bar-msg' }, titleText || '按住鼠标拖动框选二维码，松手自动识别 · Esc 取消');
+		var fullBtn = el('button', { 'type': 'button', 'class': 'mf-crop-bar-btn is-primary' }, '识别整图');
+		var closeBtn = el('button', { 'type': 'button', 'class': 'mf-crop-bar-btn' }, '取消');
+		var bar = el('div', { 'class': 'mf-crop-bar' }, [msgEl, fullBtn, closeBtn]);
+
+		var viewCanvas = document.createElement('canvas');
+		viewCanvas.width = sourceCanvas.width;
+		viewCanvas.height = sourceCanvas.height;
+		viewCanvas.getContext('2d').drawImage(sourceCanvas, 0, 0);
+
+		var sizeBadge = el('span', { 'class': 'mf-crop-size' }, '');
+		var rectEl = el('div', { 'class': 'mf-crop-rect' }, [sizeBadge]);
+		var stage = el('div', { 'class': 'mf-crop-stage' }, [viewCanvas, rectEl]);
+		var overlay = el('div', { 'class': 'mf-crop-overlay' }, [bar, stage]);
+
+		var dragging = false;
+		var startX = 0, startY = 0;
+		var curX = 0, curY = 0;
+		var busy = false;
+
+		var cleanup = function() {
+			document.removeEventListener('keydown', onKeyDown);
+			if (overlay.parentNode)
+				overlay.parentNode.removeChild(overlay);
+		};
+		var onKeyDown = function(ev) {
+			if (ev.key === 'Escape') {
+				ev.preventDefault();
+				cleanup();
+			}
+		};
+		document.addEventListener('keydown', onKeyDown);
+		closeBtn.addEventListener('click', cleanup);
+
+		var runDecode = function(targetCanvas, okMsg, failMsg) {
+			if (busy)
+				return;
+			busy = true;
+			dom.content(msgEl, [el('span', { 'class': 'mf-spin' }), ' 正在识别二维码…']);
+			decodeCanvasQr(targetCanvas).then(function(val) {
+				busy = false;
+				if (self.applyQrResult(val, okMsg)) {
+					cleanup();
+					return;
+				}
+				if (!val)
+					mf.notify(failMsg || '框选区域未识别到二维码，请把二维码四周留一点白边后重新拉框', 'warning');
+				dom.content(msgEl, titleText || '按住鼠标拖动框选二维码，松手自动识别 · Esc 取消');
+				rectEl.style.display = 'none';
+			}).catch(function(err) {
+				busy = false;
+				mf.notify('二维码识别失败：' + ((err && err.message) || err), 'warning');
+				dom.content(msgEl, titleText || '按住鼠标拖动框选二维码，松手自动识别 · Esc 取消');
+				rectEl.style.display = 'none';
+			});
+		};
+
+		fullBtn.addEventListener('click', function() {
+			runDecode(sourceCanvas, '已从整图读取激活码', '整图未识别到二维码，请用鼠标拖框精准选中二维码区域');
+		});
+
+		var clampPt = function(ev) {
+			var r = viewCanvas.getBoundingClientRect();
+			var x = Math.max(0, Math.min(r.width, ev.clientX - r.left));
+			var y = Math.max(0, Math.min(r.height, ev.clientY - r.top));
+			return { x: x, y: y, r: r };
+		};
+
+		var paintRect = function(r) {
+			var left = Math.min(startX, curX);
+			var top = Math.min(startY, curY);
+			var w = Math.abs(curX - startX);
+			var h = Math.abs(curY - startY);
+			rectEl.style.display = 'block';
+			rectEl.style.left = left + 'px';
+			rectEl.style.top = top + 'px';
+			rectEl.style.width = w + 'px';
+			rectEl.style.height = h + 'px';
+			var scaleX = sourceCanvas.width / Math.max(1, r.width);
+			var scaleY = sourceCanvas.height / Math.max(1, r.height);
+			sizeBadge.textContent = Math.round(w * scaleX) + ' × ' + Math.round(h * scaleY);
+		};
+
+		stage.addEventListener('pointerdown', function(ev) {
+			if (busy || ev.button !== 0)
+				return;
+			ev.preventDefault();
+			var p = clampPt(ev);
+			dragging = true;
+			startX = curX = p.x;
+			startY = curY = p.y;
+			if (stage.setPointerCapture) {
+				try { stage.setPointerCapture(ev.pointerId); } catch (e) {}
+			}
+			paintRect(p.r);
+		});
+
+		stage.addEventListener('pointermove', function(ev) {
+			if (!dragging)
+				return;
+			var p = clampPt(ev);
+			curX = p.x;
+			curY = p.y;
+			paintRect(p.r);
+		});
+
+		var finishDrag = function(ev) {
+			if (!dragging)
+				return;
+			dragging = false;
+			var p = clampPt(ev);
+			curX = p.x;
+			curY = p.y;
+			var w = Math.abs(curX - startX);
+			var h = Math.abs(curY - startY);
+			if (w < 16 || h < 16) {
+				rectEl.style.display = 'none';
+				return;
+			}
+			var scaleX = sourceCanvas.width / Math.max(1, p.r.width);
+			var scaleY = sourceCanvas.height / Math.max(1, p.r.height);
+			var sx = Math.floor(Math.min(startX, curX) * scaleX);
+			var sy = Math.floor(Math.min(startY, curY) * scaleY);
+			var sw = Math.max(1, Math.ceil(w * scaleX));
+			var sh = Math.max(1, Math.ceil(h * scaleY));
+			/* Expand crop slightly to preserve QR quiet zone */
+			var pad = Math.min(24, Math.round(Math.min(sw, sh) * 0.08));
+			var rx = Math.max(0, sx - pad);
+			var ry = Math.max(0, sy - pad);
+			var rw = Math.min(sourceCanvas.width - rx, sw + (sx - rx) + pad);
+			var rh = Math.min(sourceCanvas.height - ry, sh + (sy - ry) + pad);
+			var crop = document.createElement('canvas');
+			crop.width = rw;
+			crop.height = rh;
+			crop.getContext('2d').drawImage(sourceCanvas, rx, ry, rw, rh, 0, 0, rw, rh);
+			runDecode(crop, '已从框选区域读取激活码', '框选区域未识别到二维码，请略放大范围（包含四周白边）重试');
+		};
+
+		stage.addEventListener('pointerup', finishDrag);
+		stage.addEventListener('pointercancel', function() {
+			dragging = false;
+			rectEl.style.display = 'none';
+		});
+
+		document.body.appendChild(overlay);
+	},
+
+	startScreenCapture: function() {
+		var self = this;
+		if (!hasDisplayMedia()) {
+			if (this._captureTipEl && this._captureTipEl.isConnected) {
+				var mac = isMacOS();
+				dom.content(this._captureTipEl, el('div', { 'class': 'mf-capture-tip' }, [
+					el('div', {}, mac
+						? ['浏览器仅允许在 HTTPS 下直接截屏。在普通 HTTP 页面请直接按 ', el('kbd', {}, '⌘'), '+', el('kbd', {}, '⌃'), '+', el('kbd', {}, '⇧'), '+', el('kbd', {}, '4'), ' 拉框截图到剪贴板，回到此处按 ', el('kbd', {}, '⌘'), '+', el('kbd', {}, 'V'), ' 即可自动识别（或自动弹出页内拉框裁剪）。']
+						: ['浏览器仅允许在 HTTPS 下直接截屏。在普通 HTTP 页面请直接按 ', el('kbd', {}, 'Win'), '+', el('kbd', {}, 'Shift'), '+', el('kbd', {}, 'S'), ' 拉框截图到剪贴板，回到此处按 ', el('kbd', {}, 'Ctrl'), '+', el('kbd', {}, 'V'), ' 即可自动识别（或自动弹出页内拉框裁剪）。']),
+					el('div', { 'class': 'mf-small mf-muted', 'style': 'margin-top:4px' },
+						'如需网页一键直截屏幕：可在 Chrome 打开 chrome://flags/#unsafely-treat-insecure-origin-as-secure 添加 ' + window.location.origin + '，或启用 R2S HTTPS。')
+				]));
+			}
+			mf.notify(isMacOS()
+				? '请用 ⌘+⌃+⇧+4 拉框截图，回到页面直接 ⌘+V 粘贴识别'
+				: '请用 Win+Shift+S 拉框截图，回到页面直接 Ctrl+V 粘贴识别', 'info');
+			return;
+		}
+		if (this._dropHint && this._dropHint.isConnected)
+			dom.content(this._dropHint, [el('span', { 'class': 'mf-spin' }), ' 请选择要截取的屏幕或窗口…']);
+		navigator.mediaDevices.getDisplayMedia({
+			video: { cursor: 'never' },
+			audio: false
+		}).then(function(stream) {
+			var video = document.createElement('video');
+			video.muted = true;
+			video.playsInline = true;
+			video.srcObject = stream;
+			return new Promise(function(resolve, reject) {
+				var done = false;
+				var stopTracks = function() {
+					try {
+						stream.getTracks().forEach(function(t) { t.stop(); });
+					} catch (e) {}
+				};
+				video.onloadedmetadata = function() {
+					video.play().then(function() {
+						window.setTimeout(function() {
+							if (done)
+								return;
+							done = true;
+							var w = video.videoWidth || 1280;
+							var h = video.videoHeight || 720;
+							var canvas = document.createElement('canvas');
+							canvas.width = w;
+							canvas.height = h;
+							canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+							stopTracks();
+							resolve(canvas);
+						}, 180);
+					}).catch(function(err) {
+						stopTracks();
+						reject(err);
+					});
+				};
+				video.onerror = function() {
+					stopTracks();
+					reject(new Error('无法读取屏幕画面'));
+				};
+			});
+		}).then(function(canvas) {
+			self.paintDrop();
+			self.openCropOverlay(canvas, '屏幕截图已捕获 — 按住鼠标拖动拉框选中二维码，松手即识别');
+		}).catch(function(err) {
+			self.paintDrop();
+			if (err && (err.name === 'NotAllowedError' || err.name === 'AbortError'))
+				return;
+			mf.notify('截屏失败：' + ((err && err.message) || err), 'warning');
+		});
+	},
+
+	decodeQr: function(file, forceCrop) {
 		var self = this;
 		if (!file || !/^image\//.test(file.type || '')) {
 			mf.notify('请选择二维码图片文件', 'warning');
 			return;
 		}
-		if (!this._qrSupported) {
-			mf.notify('当前浏览器不支持本地识别二维码，请手动粘贴激活码', 'warning');
-			return;
-		}
 		if (this._dropHint && this._dropHint.isConnected)
-			dom.content(this._dropHint, [el('span', { 'class': 'mf-spin' }), ' 正在识别…']);
-		var detector;
-		try {
-			detector = new window.BarcodeDetector({ formats: ['qr_code'] });
-		} catch (e) {
-			this._qrSupported = false;
-			this.paintDrop();
-			return;
-		}
-		window.createImageBitmap(file).then(function(bmp) {
-			return detector.detect(bmp);
-		}).then(function(codes) {
-			var val = (codes && codes.length) ? String(codes[0].rawValue || '') : '';
-			if (!val) {
-				mf.notify('图片中没有识别到二维码，请换一张更清晰的截图', 'warning');
-			} else if (!/^lpa:/i.test(val) && !(parseActivation(val) || {}).ok) {
-				mf.notify('二维码内容不是 eSIM 激活码：' + val.substring(0, 60), 'warning');
-			} else {
-				self._dlDraft.code = val;
-				if (self._actInput && self._actInput.isConnected)
-					self._actInput.value = val;
-				self.paintParse();
-				mf.notify('已从二维码读取激活码');
+			dom.content(this._dropHint, [el('span', { 'class': 'mf-spin' }), ' 正在本地识别二维码…']);
+		fileToCanvas(file).then(function(canvas) {
+			self._lastQrCanvas = canvas;
+			self.updateRecropBtn();
+			if (forceCrop) {
+				self.paintDrop();
+				self.openCropOverlay(canvas, '按住鼠标拖动框选二维码，松手自动识别 · Esc 取消');
+				return;
 			}
+			return decodeCanvasQr(canvas).then(function(val) {
+				self.paintDrop();
+				if (val) {
+					self.applyQrResult(val, '已从二维码读取激活码');
+				} else {
+					/* Full-image scan missed (e.g. small QR in a full screenshot): open drag-box cropper! */
+					self.openCropOverlay(canvas, '整图未直接扫出 — 请按住鼠标拉框精准选中二维码区域');
+				}
+			});
 		}).catch(function(err) {
-			mf.notify('二维码识别失败：' + ((err && err.message) || err), 'warning');
-		}).then(function() {
 			self.paintDrop();
+			mf.notify('二维码识别失败：' + ((err && err.message) || err), 'warning');
 		});
 	},
 
@@ -603,20 +957,29 @@ return view.extend({
 		this._dlProxyInput.addEventListener('input', function() { draft.proxy = self._dlProxyInput.value; });
 
 		var fileInput = el('input', { 'type': 'file', 'accept': 'image/*', 'class': 'mf-drop-file' });
+		fileInput.addEventListener('click', function(ev) { ev.stopPropagation(); });
 		fileInput.addEventListener('change', function() {
 			if (fileInput.files && fileInput.files[0])
-				self.decodeQr(fileInput.files[0]);
+				self.decodeQr(fileInput.files[0], false);
 			fileInput.value = '';
 		});
+		var cropFileInput = el('input', { 'type': 'file', 'accept': 'image/*', 'class': 'mf-drop-file' });
+		cropFileInput.addEventListener('click', function(ev) { ev.stopPropagation(); });
+		cropFileInput.addEventListener('change', function() {
+			if (cropFileInput.files && cropFileInput.files[0])
+				self.decodeQr(cropFileInput.files[0], true);
+			cropFileInput.value = '';
+		});
 		this._dropHint = el('span', { 'class': 'mf-small' });
-		this._drop = el('div', { 'class': 'mf-drop', 'tabindex': '0', 'role': 'button', 'aria-label': '上传 eSIM 二维码图片' }, [
+		this._drop = el('div', { 'class': 'mf-drop', 'tabindex': '0', 'role': 'button', 'aria-label': '上传或粘贴 eSIM 二维码图片' }, [
 			el('span', { 'class': 'mf-drop-ico' }, '▦'),
 			this._dropHint,
-			fileInput
+			fileInput,
+			cropFileInput
 		]);
-		this._drop.addEventListener('click', function() { if (self._qrSupported) fileInput.click(); });
+		this._drop.addEventListener('click', function() { fileInput.click(); });
 		this._drop.addEventListener('keydown', function(ev) {
-			if ((ev.key === 'Enter' || ev.key === ' ') && self._qrSupported) {
+			if (ev.key === 'Enter' || ev.key === ' ') {
 				ev.preventDefault();
 				fileInput.click();
 			}
@@ -628,20 +991,51 @@ return view.extend({
 			self._drop.classList.remove('is-over');
 			var f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
 			if (f)
-				self.decodeQr(f);
+				self.decodeQr(f, false);
 		});
-		var onPaste = function(ev) {
+
+		var captureBtn = el('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-action mf-btn mf-btn-sm' },
+			hasDisplayMedia() ? '✂ 截屏拉框扫码' : '✂ 拉框截图扫码');
+		captureBtn.addEventListener('click', function() { self.startScreenCapture(); });
+
+		var pickCropBtn = el('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral mf-btn mf-btn-sm' }, '⛶ 选图拉框识别');
+		pickCropBtn.addEventListener('click', function() { cropFileInput.click(); });
+
+		this._recropBtn = el('button', {
+			'type': 'button',
+			'class': 'btn cbi-button cbi-button-neutral mf-btn mf-btn-sm',
+			'style': this._lastQrCanvas ? '' : 'display:none'
+		}, '↻ 重新拉框上次图片');
+		this._recropBtn.addEventListener('click', function() {
+			if (self._lastQrCanvas)
+				self.openCropOverlay(self._lastQrCanvas, '按住鼠标拖动框选二维码，松手自动识别 · Esc 取消');
+		});
+
+		this._captureTipEl = el('div', {});
+		var qrTools = el('div', { 'class': 'mf-drop-bar' }, [captureBtn, pickCropBtn, this._recropBtn]);
+
+		if (this._docPasteHandler) {
+			document.removeEventListener('paste', this._docPasteHandler);
+			this._docPasteHandler = null;
+		}
+		var onDocPaste = function(ev) {
+			if (!self._drop || !self._drop.isConnected) {
+				document.removeEventListener('paste', onDocPaste);
+				if (self._docPasteHandler === onDocPaste)
+					self._docPasteHandler = null;
+				return;
+			}
 			var items = (ev.clipboardData && ev.clipboardData.items) || [];
 			for (var i = 0; i < items.length; i++) {
 				if (items[i].kind === 'file' && /^image\//.test(items[i].type)) {
 					ev.preventDefault();
-					self.decodeQr(items[i].getAsFile());
+					self.decodeQr(items[i].getAsFile(), false);
 					return;
 				}
 			}
 		};
-		this._drop.addEventListener('paste', onPaste);
-		this._actInput.addEventListener('paste', onPaste);
+		this._docPasteHandler = onDocPaste;
+		document.addEventListener('paste', onDocPaste);
 
 		this._dlStatusEl = el('div', {});
 		this._dlStartBtn = mf.btn('开始下载', {
@@ -662,8 +1056,10 @@ return view.extend({
 						this._parseEl
 					]),
 					el('div', { 'class': 'mf-field' }, [
-						el('label', {}, '或识别二维码'),
-						this._drop
+						el('label', {}, '或识别二维码（支持 HTTP 本地离线识别与拉框裁剪）'),
+						this._drop,
+						qrTools,
+						this._captureTipEl
 					]),
 					el('div', { 'class': 'mf-fields' }, [
 						el('div', { 'class': 'mf-field' }, [el('label', {}, 'Confirmation Code（可选）'), this._ccInput]),
@@ -853,10 +1249,9 @@ return view.extend({
 	paintDrop: function() {
 		if (!this._drop || !this._drop.isConnected || !this._dropHint)
 			return;
-		this._drop.classList.toggle('is-disabled', !this._qrSupported);
-		dom.content(this._dropHint, this._qrSupported
-			? '拖入 / 粘贴 / 点击选择二维码图片'
-			: '当前浏览器不支持本地二维码识别（BarcodeDetector 需要 HTTPS 下的 Chrome / Edge）。请用手机扫码后把 LPA: 开头的文本粘贴到上方。');
+		this._drop.classList.remove('is-disabled');
+		var pasteKey = isMacOS() ? '⌘+V' : 'Ctrl+V';
+		dom.content(this._dropHint, '点击选择二维码图片 / 拖入图片 / 直接按 ' + pasteKey + ' 粘贴截图（整图未扫出时自动进入拉框裁剪）');
 	},
 
 	paintDownload: function() {
@@ -972,16 +1367,6 @@ return view.extend({
 		this._st = st;
 		var lpacOk = !!st.lpac_installed;
 		var devs = st.at_devices || [];
-
-		this._qrSupported = typeof window.BarcodeDetector === 'function' && typeof window.createImageBitmap === 'function';
-		if (this._qrSupported && typeof window.BarcodeDetector.getSupportedFormats === 'function') {
-			window.BarcodeDetector.getSupportedFormats().then(function(fmts) {
-				if ((fmts || []).indexOf('qr_code') === -1) {
-					self._qrSupported = false;
-					self.paintDrop();
-				}
-			}).catch(function() {});
-		}
 
 		/* --- header --- */
 		var devOptions = devs.length ? devs : [st.at_device || '/dev/ttyUSB0'];
